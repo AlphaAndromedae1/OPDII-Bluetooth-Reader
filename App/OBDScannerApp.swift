@@ -34,7 +34,11 @@ struct ContentView: View {
                     Section("Live data") {
                         ForEach(Parser.sensors, id: \.pid) { s in
                             LabeledContent(s.name) {
-                                Text(obd.values[s.pid].map { "\(String(format: "%g", $0)) \(s.unit)" } ?? "—")
+                                if !obd.supported.isEmpty && !obd.supported.contains(s.pid) {
+                                    Text("not supported").foregroundStyle(.secondary)
+                                } else {
+                                    Text(obd.values[s.pid].map { "\(String(format: "%g", $0)) \(s.unit)" } ?? "—")
+                                }
                             }
                         }
                     }
@@ -53,14 +57,7 @@ struct ContentView: View {
                 }
 
                 Section {
-                    NavigationLink("Raw log") {
-                        ScrollView {
-                            Text(obd.log)
-                                .font(.system(.caption, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding()
-                        }
-                    }
+                    NavigationLink("Debugger") { DebugView() }
                 }
             }
             .navigationTitle("OBD Scanner")

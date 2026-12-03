@@ -14,7 +14,7 @@ enum OBDError: LocalizedError {
     }
 }
 
-// BLE link, ELM327 session and polling in one object, so all UI state lives in one place.
+// BLE link, ELM327 session, polling and debugger actions in one object, so all UI state lives in one place.
 final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     struct Device: Identifiable {
         let id: UUID
@@ -26,10 +26,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published var devices: [Device] = []
     @Published var scanning = false
     @Published var attached = false   // a peripheral is connected, even if adapter setup failed
-    @Published var connected = false  // adapter setup finished and polling runs
+    @Published var connected = false  // adapter setup finished; polling runs
+    @Published var supported: Set<String> = []  // PIDs the car reported in 0100/0120/0140
     @Published var values: [String: Double] = [:]
     @Published var dtcs: [String] = []
     @Published var dtcStatus = ""
+    @Published var report: [String] = []  // result of the last debugger action
     @Published var log = ""
 
     private var central: CBCentralManager!
@@ -39,7 +41,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var chars: [CBCharacteristic] = []
     private var servicesLeft = 0
     private var isCAN = false
-    private var dtcRequest: String?
+    private var job: (() async -> Void)?  // one queued action; the loop runs it between polls
     private var buffer = ""
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
@@ -78,10 +80,22 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         if let p = connectedPeripheral { central.cancelPeripheralConnection(p) }
     }
 
-    // mode "03" stored codes, "07" pending codes, "04" clear codes. Run by the polling loop.
+    // mode "03" stored codes, "07" pending codes, "04" clear codes.
     func request(_ mode: String) {
-        dtcRequest = mode
         dtcStatus = "Working…"
+        job = { await self.runDTC(mode) }
+    }
+
+    func runFullCheck() { job = { await self.fullCheck() } }
+    func runSweep() { job = { await self.sweepProtocols() } }
+    func sendRaw(_ cmd: String) { job = { await self.rawCommand(cmd) } }
+
+    // Everything the debugger shows, for sharing with whoever is helping diagnose the problem.
+    var exportText: String {
+        var lines = ["Status: \(status)", "", "Report:"]
+        lines += report
+        lines += ["", "Log:", log]
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Central
@@ -114,9 +128,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         finish(.failure(OBDError.notConnected))
         attached = false
         connected = false
+        supported = []
         values = [:]
         dtcs = []
         dtcStatus = ""
+        job = nil
         connectedPeripheral = nil
         writeChar = nil
         notifyChar = nil
@@ -127,6 +143,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // MARK: Peripheral discovery
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        log += "Services: \((p.services ?? []).map { $0.uuid.uuidString }.joined(separator: ", "))\n"
         // GAP, GATT and device-info have no ELM channel, and their indicate characteristics confuse the pick.
         let skip: Set<CBUUID> = [CBUUID(string: "1800"), CBUUID(string: "1801"), CBUUID(string: "180A")]
         let services = (p.services ?? []).filter { !skip.contains($0.uuid) }
@@ -157,12 +174,14 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         writeChar = w
         notifyChar = n
+        log += "Notify \(n.uuid.uuidString), write \(w.uuid.uuidString)\n"
         p.setNotifyValue(true, for: n)
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
         guard c === notifyChar, c.isNotifying else { return }
-        Task { await self.initAdapter() }
+        job = { await self.initAdapter() }
+        startLoop()
     }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
@@ -176,7 +195,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         // Not String(data:encoding:.ascii): one stray byte from a clone would drop the chunk holding '>'.
         let text = String(decoding: data, as: UTF8.self)
         log += text
-        if log.count > 20_000 { log = String(log.suffix(10_000)) }
+        if log.count > 100_000 { log = String(log.suffix(80_000)) }
         buffer += text
         if buffer.contains(">") { finish(.success(buffer)) }
     }
@@ -213,6 +232,16 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         done(result)
     }
 
+    // Like send, but turns errors into text so debugger steps can keep going.
+    @MainActor
+    private func ask(_ cmd: String, timeout: Double = 5) async -> String {
+        do {
+            return try await send(cmd, timeout: timeout)
+        } catch {
+            return "error: \(error.localizedDescription)"
+        }
+    }
+
     // MARK: Session
 
     @MainActor
@@ -226,28 +255,31 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             let dpn = try await send("ATDPN", timeout: 3)
             isCAN = Parser.isCAN(dpn)
             connected = true
-            status = Parser.pidBytes(reply, pid: "00") != nil
-                ? "Connected"
-                : "Connected, but the car is not answering. Turn the ignition on."
-            startLoop()
+            if let bytes = Parser.pidBytes(reply, pid: "00") {
+                supported = Set(Parser.supported(bytes, base: 0))
+                status = "Connected"
+            } else {
+                status = "Connected, but the car did not answer 0100: \(Parser.hint(reply) ?? "no reply"). Turn the ignition on."
+            }
         } catch {
             status = "Adapter setup failed: \(error.localizedDescription)"
         }
     }
 
-    @MainActor
+    // Runs queued jobs first, then polls sensors while connected. Only this loop sends commands.
     private func startLoop() {
         Task { @MainActor in
-            while self.connected {
-                if let mode = self.dtcRequest {
-                    self.dtcRequest = nil
-                    await self.runDTC(mode)
-                }
-                for s in Parser.sensors where self.connected {
-                    if let raw = try? await self.send("01" + s.pid, timeout: 2),
-                       let bytes = Parser.pidBytes(raw, pid: s.pid),
-                       let value = s.decode(bytes) {
-                        self.values[s.pid] = value
+            while self.attached {
+                if let j = self.job {
+                    self.job = nil
+                    await j()
+                } else if self.connected {
+                    for s in Parser.sensors where self.connected && self.job == nil {
+                        if let raw = try? await self.send("01" + s.pid, timeout: 2),
+                           let bytes = Parser.pidBytes(raw, pid: s.pid),
+                           let value = s.decode(bytes) {
+                            self.values[s.pid] = value
+                        }
                     }
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -269,5 +301,77 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         } catch {
             dtcStatus = "Error: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: Debugger
+
+    // Adapter identity, voltage, protocol, supported PIDs, VIN, DTC modes, then every sensor.
+    @MainActor
+    private func fullCheck() async {
+        report = []
+        let info = await ask("ATI")
+        report.append("Adapter: " + Parser.text(info))
+        let volts = await ask("ATRV")
+        if let v = Parser.voltage(volts) {
+            let note = v < 11.5 ? " (low: check battery and ignition)" : ""
+            report.append("Voltage: \(String(format: "%.1f", v)) V\(note)")
+        } else {
+            report.append("Voltage: " + Parser.text(volts))
+        }
+        let dp = await ask("ATDP")
+        report.append("Protocol: " + Parser.text(dp))
+        for base in [0x00, 0x20, 0x40] {
+            let pid = String(format: "%02X", base)
+            let raw = await ask("01" + pid)
+            if let bytes = Parser.pidBytes(raw, pid: pid) {
+                supported.formUnion(Parser.supported(bytes, base: base))
+            } else {
+                report.append("Mode 01 \(pid): " + (Parser.hint(raw) ?? Parser.text(raw)))
+            }
+        }
+        report.append("Supported PIDs: " + (supported.isEmpty ? "none" : supported.sorted().joined(separator: " ")))
+        let vin = await ask("0902", timeout: 8)
+        report.append("VIN: " + Parser.text(vin))
+        for (name, mode) in [("Stored DTCs", "03"), ("Pending DTCs", "07"), ("Permanent DTCs", "0A")] {
+            let raw = await ask(mode)
+            report.append("\(name): " + Parser.text(raw))
+        }
+        for s in Parser.sensors {
+            if !supported.isEmpty && !supported.contains(s.pid) {
+                report.append("\(s.name): not supported by car")
+                continue
+            }
+            let raw = await ask("01" + s.pid, timeout: 2)
+            if let bytes = Parser.pidBytes(raw, pid: s.pid), let value = s.decode(bytes) {
+                report.append("\(s.name): \(String(format: "%g", value)) \(s.unit)")
+            } else {
+                report.append("\(s.name): " + (Parser.hint(raw) ?? Parser.text(raw)))
+            }
+        }
+        report.append("Done.")
+    }
+
+    // Tries each protocol K-line and CAN on this car's likely list, and reports which one answers 0100.
+    @MainActor
+    private func sweepProtocols() async {
+        report = []
+        for p in ["3", "4", "5", "6", "7", "8", "9"] {
+            _ = await ask("ATSP" + p)
+            let raw = await ask("0100", timeout: 8)
+            let answered = Parser.pidBytes(raw, pid: "00") != nil
+            report.append("Protocol \(p): " + (answered ? "ANSWERED" : (Parser.hint(raw) ?? Parser.text(raw))))
+        }
+        _ = await ask("ATSP0")
+        let reply = await ask("0100", timeout: 15)
+        let dpn = await ask("ATDPN")
+        isCAN = Parser.isCAN(dpn)
+        report.append("Back to auto protocol: " + Parser.text(reply))
+    }
+
+    @MainActor
+    private func rawCommand(_ cmd: String) async {
+        let reply = await ask(cmd, timeout: 8)
+        report = ["> \(cmd)  \(Parser.text(reply))"]
+        if let h = Parser.hint(reply) { report.append(h) }
     }
 }

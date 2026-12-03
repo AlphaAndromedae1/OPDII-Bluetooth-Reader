@@ -106,4 +106,41 @@ enum Parser {
         }
         return codes
     }
+
+    // A reply on one line per row, for the debugger: "41 0C 1A F8 | 41 0D 3C".
+    static func text(_ raw: String) -> String {
+        lines(raw).map { $0.joined(separator: " ") }.joined(separator: " | ")
+    }
+
+    // Plain-English meaning of an adapter error reply; nil when the reply carries data.
+    static func hint(_ raw: String) -> String? {
+        let u = raw.uppercased()
+        if u.contains("NO DATA") { return "No data: car not answering. Ignition on? Protocol right?" }
+        if u.contains("BUS INIT") && u.contains("ERROR") { return "Bus init error: wrong protocol, ignition off, or K-line wiring" }
+        if u.contains("UNABLE TO CONNECT") { return "Unable to connect: car off, wrong protocol, or bad wiring" }
+        if u.contains("CAN ERROR") { return "CAN error: frames seen but not decoded; check the protocol" }
+        if u.contains("BUFFER FULL") { return "Buffer full: more data than the adapter can hold" }
+        if u.contains("DATA ERROR") { return "Data error: reply corrupted on the bus" }
+        if u.contains("LP ALERT") { return "LP ALERT: adapter low on power; battery or wiring voltage too low" }
+        if u.contains("STOPPED") { return "Stopped: reply interrupted" }
+        if lines(raw).contains(where: { $0 == ["?"] }) { return "Adapter does not recognise this command" }
+        return nil
+    }
+
+    // ATRV replies such as "12.4V"; nil for anything else (including error text).
+    static func voltage(_ raw: String) -> Double? {
+        guard let t = lines(raw).first?.first, t.hasSuffix("V") else { return nil }
+        return Double(t.dropLast())
+    }
+
+    // Decodes a 4-byte support bitmap from 0100/0120/0140: bit 7 of byte 0 means PID base+1.
+    static func supported(_ bytes: [UInt8], base: Int) -> [String] {
+        var out: [String] = []
+        for (i, byte) in bytes.enumerated() {
+            for bit in 0..<8 where byte & (0x80 >> bit) != 0 {
+                out.append(String(format: "%02X", base + i * 8 + bit + 1))
+            }
+        }
+        return out
+    }
 }

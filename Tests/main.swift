@@ -41,6 +41,18 @@ expect(Parser.isClearOK("NO DATA\r>"), false, "clear not confirmed")
 expect(Parser.isCAN("A6"), true, "auto-detected CAN")
 expect(Parser.isCAN("A5"), false, "auto-detected ISO 9141")
 
+expect(Parser.voltage("12.4V\r>"), 12.4, "ATRV voltage")
+expect(Parser.voltage("error: No reply from adapter"), nil, "error text is not a voltage")
+expect(Parser.text("41 0C 1A F8\r>"), "41 0C 1A F8", "text joins tokens")
+expect(Parser.hint("NO DATA\r>") != nil, true, "NO DATA has a hint")
+expect(Parser.hint("BUS INIT: ...ERROR\r>") != nil, true, "bus init error has a hint")
+expect(Parser.hint("?\r>") != nil, true, "unknown command has a hint")
+expect(Parser.hint("41 0C 1A F8\r>"), nil, "data has no hint")
+expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).prefix(3).joined(separator: " "), "01 03 04", "bitmap first PIDs")
+expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).contains("0C"), true, "PID 0C supported")
+expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).contains("09"), false, "PID 09 not supported")
+expect(Parser.supported([0x80], base: 0x20), ["21"], "second block offset")
+
 if failures == 0 {
     print("all checks passed")
 } else {
