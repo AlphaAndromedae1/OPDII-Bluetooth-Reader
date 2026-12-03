@@ -1,0 +1,49 @@
+// Self-check for OBD/Parser.swift. Run with:
+//   swiftc OBD/Parser.swift Tests/main.swift -o selftest && ./selftest
+import Foundation
+
+var failures = 0
+
+func expect<T: Equatable>(_ got: T, _ want: T, _ name: String) {
+    if got != want {
+        failures += 1
+        print("FAIL \(name): got \(got), want \(want)")
+    }
+}
+
+func decode(_ pid: String, _ bytes: [UInt8]) -> Double? {
+    Parser.sensors.first { $0.pid == pid }?.decode(bytes)
+}
+
+expect(decode("0C", [0x1A, 0xF8]), 1726.0, "rpm from 41 0C 1A F8")
+expect(decode("0D", [0x3C]), 60.0, "speed")
+expect(decode("05", [0x7B]), 83.0, "coolant 0x7B - 40")
+expect(decode("0C", []), nil, "empty rpm payload")
+
+expect(Parser.pidBytes("SEARCHING...\r41 0C 1A F8\r\r>", pid: "0C"), [0x1A, 0xF8], "SEARCHING prefix")
+expect(Parser.pidBytes("NO DATA\r\r>", pid: "0C"), nil, "NO DATA")
+expect(Parser.pidBytes("41 0D 3C\r>", pid: "0C"), nil, "wrong PID ignored")
+
+expect(Parser.dtcCode(0x01, 0x33), "P0133", "P0133 bits")
+expect(Parser.dtcCode(0xC1, 0x23), "U0123", "U system bits")
+
+expect(Parser.dtcs("43 02 01 33 01 44\r\r>", isCAN: true), ["P0133", "P0144"], "CAN count byte")
+expect(Parser.dtcs("43 01 33 00 00\r>", isCAN: false), ["P0133"], "legacy zero padding")
+expect(Parser.dtcs("43 01 33 00 00\r43 01 44 00 00\r>", isCAN: false), ["P0133", "P0144"], "two ECUs")
+expect(Parser.dtcs("43 01 33 00 00\r43 01 33 00 00\r>", isCAN: false), ["P0133"], "same code from two ECUs")
+expect(Parser.dtcs("0: 43 04 01 33 01 44\r1: 01 55 02 66 00 00\r>", isCAN: true),
+       ["P0133", "P0144", "P0155", "P0266"], "CAN multi-frame")
+expect(Parser.dtcs("NO DATA\r>", isCAN: true), [], "no codes")
+
+expect(Parser.isClearOK("44\r>"), true, "clear confirmed")
+expect(Parser.isClearOK("NO DATA\r>"), false, "clear not confirmed")
+
+expect(Parser.isCAN("A6"), true, "auto-detected CAN")
+expect(Parser.isCAN("A5"), false, "auto-detected ISO 9141")
+
+if failures == 0 {
+    print("all checks passed")
+} else {
+    print("\(failures) check(s) failed")
+    exit(1)
+}
