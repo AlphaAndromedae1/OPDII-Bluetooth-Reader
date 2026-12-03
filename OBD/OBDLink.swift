@@ -27,6 +27,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published var scanning = false
     @Published var attached = false   // a peripheral is connected, even if adapter setup failed
     @Published var connected = false  // adapter setup finished; polling runs
+    @Published var busy = false       // an action is queued or running
     @Published var supported: Set<String> = []  // PIDs the car reported in 0100/0120/0140
     @Published var values: [String: Double] = [:]
     @Published var dtcs: [String] = []
@@ -41,7 +42,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var chars: [CBCharacteristic] = []
     private var servicesLeft = 0
     private var isCAN = false
-    private var job: (() async -> Void)?  // one queued action; the loop runs it between polls
+    private var jobs: [() async -> Void] = []  // queued actions; the loop runs them in order, between polls
     private var buffer = ""
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
@@ -57,6 +58,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         if scanning {
             central.stopScan()
             scanning = false
+            status = "Scan stopped"
         } else if central.state == .poweredOn {
             devices = []
             central.scanForPeripherals(withServices: nil)
@@ -83,12 +85,18 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // mode "03" stored codes, "07" pending codes, "04" clear codes.
     func request(_ mode: String) {
         dtcStatus = "Working…"
-        job = { await self.runDTC(mode) }
+        queue { await self.runDTC(mode) }
     }
 
-    func runFullCheck() { job = { await self.fullCheck() } }
-    func runSweep() { job = { await self.sweepProtocols() } }
-    func sendRaw(_ cmd: String) { job = { await self.rawCommand(cmd) } }
+    func runFullCheck() { queue { await self.fullCheck() } }
+    func runSweep() { queue { await self.sweepProtocols() } }
+    func sendRaw(_ cmd: String) { queue { await self.rawCommand(cmd) } }
+
+    // Actions run in order, one at a time, on the polling loop. A second tap queues behind the first instead of replacing it.
+    private func queue(_ action: @escaping () async -> Void) {
+        jobs.append(action)
+        busy = true
+    }
 
     // Everything the debugger shows, for sharing with whoever is helping diagnose the problem.
     var exportText: String {
@@ -101,7 +109,14 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // MARK: Central
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
-        status = c.state == .poweredOn ? "Scan for your adapter" : "Turn on Bluetooth and allow it for this app in Settings"
+        guard c.state == .poweredOn else {
+            // iOS may not call didDisconnect when Bluetooth is switched off, so reset here as well.
+            scanning = false
+            status = "Turn on Bluetooth and allow it for this app in Settings"
+            if attached { reset("Bluetooth turned off") }
+            return
+        }
+        status = "Scan for your adapter"
     }
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
@@ -132,7 +147,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         values = [:]
         dtcs = []
         dtcStatus = ""
-        job = nil
+        jobs = []
+        busy = false
         connectedPeripheral = nil
         writeChar = nil
         notifyChar = nil
@@ -180,7 +196,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
         guard c === notifyChar, c.isNotifying else { return }
-        job = { await self.initAdapter() }
+        queue { await self.initAdapter() }
         startLoop()
     }
 
@@ -195,7 +211,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         // Not String(data:encoding:.ascii): one stray byte from a clone would drop the chunk holding '>'.
         let text = String(decoding: data, as: UTF8.self)
         log += text
-        if log.count > 100_000 { log = String(log.suffix(80_000)) }
+        if log.utf8.count > 100_000 { log = String(log.suffix(80_000)) }  // utf8.count is O(1); log.count is O(n) per notification
         buffer += text
         if buffer.contains(">") { finish(.success(buffer)) }
     }
@@ -262,7 +278,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 status = "Connected, but the car did not answer 0100: \(Parser.hint(reply) ?? "no reply"). Turn the ignition on."
             }
         } catch {
-            status = "Adapter setup failed: \(error.localizedDescription)"
+            // Disconnecting during setup also throws; keep the "Disconnected" message in that case.
+            if attached { status = "Adapter setup failed: \(error.localizedDescription)" }
         }
     }
 
@@ -270,16 +287,16 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private func startLoop() {
         Task { @MainActor in
             while self.attached {
-                if let j = self.job {
-                    self.job = nil
-                    await j()
+                if !self.jobs.isEmpty {
+                    let action = self.jobs.removeFirst()
+                    await action()
+                    self.busy = !self.jobs.isEmpty
                 } else if self.connected {
-                    for s in Parser.sensors where self.connected && self.job == nil {
-                        if let raw = try? await self.send("01" + s.pid, timeout: 2),
-                           let bytes = Parser.pidBytes(raw, pid: s.pid),
-                           let value = s.decode(bytes) {
-                            self.values[s.pid] = value
-                        }
+                    // Skip PIDs the car said it doesn't support, so each one doesn't cost a timeout every cycle.
+                    for s in Parser.sensors where self.connected && self.jobs.isEmpty && (self.supported.isEmpty || self.supported.contains(s.pid)) {
+                        let raw = try? await self.send("01" + s.pid, timeout: 2)
+                        let bytes = raw.flatMap { Parser.pidBytes($0, pid: s.pid) }
+                        self.values[s.pid] = bytes.flatMap(s.decode)  // nil removes the value, so the row shows "—"
                     }
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)

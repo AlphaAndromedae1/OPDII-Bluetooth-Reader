@@ -54,6 +54,7 @@ struct ContentView: View {
                             Text(code).font(.system(.body, design: .monospaced))
                         }
                     }
+                    .disabled(obd.busy)
                 }
 
                 Section {

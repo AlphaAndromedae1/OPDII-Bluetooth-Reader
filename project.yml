@@ -29,3 +29,4 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.obdscanner
         PRODUCT_NAME: OBDScanner
+        TARGETED_DEVICE_FAMILY: "1"  # iPhone only; avoids the iPad orientation warning
