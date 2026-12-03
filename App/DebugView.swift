@@ -11,10 +11,10 @@ struct DebugView: View {
             }
 
             Section("Acura RSX") {
-                Text("Start with Full check, ignition on and engine off. If the car gives NO DATA, run the protocol sweep. RSX models from this era can use K-line (protocols 3 or 4) or CAN (6–9) depending on year and market, so the sweep shows which one this car answers.")
+                Text("Start with Full check, ignition on and engine off. If the car gives NO DATA, run the protocol sweep. RSX models from this era can use K-line (protocols 3–5) or CAN (6–9) depending on year and market. The sweep stops at the first protocol that answers and keeps it until you disconnect.")
                     .font(.footnote)
                 Button("Full check") { obd.runFullCheck() }
-                Button("Protocol sweep (about a minute)") { obd.runSweep() }
+                Button("Protocol sweep (up to two minutes)") { obd.runSweep() }
             }
             .disabled(!obd.attached)
 
@@ -25,6 +25,8 @@ struct DebugView: View {
                     .autocorrectionDisabled()
                 Button("Send") { obd.sendRaw(command.trimmingCharacters(in: .whitespaces)) }
                     .disabled(!obd.attached || command.trimmingCharacters(in: .whitespaces).isEmpty)
+                Text("ATH1, ATS0, ATE1 and ATD change the reply format. Live data stops until you reconnect.")
+                    .font(.footnote)
             }
 
             if !obd.report.isEmpty {
@@ -38,7 +40,8 @@ struct DebugView: View {
             Section("Log") {
                 ShareLink("Share report and log", item: obd.exportText)
                 ScrollView {
-                    Text(obd.log)
+                    // Tail only: a full 100k-character Text would re-lay out on every BLE notification. Export has all of it.
+                    Text(String(obd.log.suffix(8000)))
                         .font(.system(.caption2, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

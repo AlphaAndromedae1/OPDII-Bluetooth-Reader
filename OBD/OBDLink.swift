@@ -255,8 +255,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             let dpn = try await send("ATDPN", timeout: 3)
             isCAN = Parser.isCAN(dpn)
             connected = true
-            if let bytes = Parser.pidBytes(reply, pid: "00") {
-                supported = Set(Parser.supported(bytes, base: 0))
+            if Parser.pidBytes(reply, pid: "00") != nil {
+                await loadSupported()
                 status = "Connected"
             } else {
                 status = "Connected, but the car did not answer 0100: \(Parser.hint(reply) ?? "no reply"). Turn the ignition on."
@@ -305,10 +305,26 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     // MARK: Debugger
 
+    // Reads the 0100/0120/0140 bitmaps. Each block is only asked for when the previous bitmap says it exists.
+    @MainActor
+    private func loadSupported() async {
+        supported = []
+        var base = 0x00
+        while base < 0x60 {
+            let pid = String(format: "%02X", base)
+            let raw = await ask("01" + pid)
+            guard let bytes = Parser.pidBytes(raw, pid: pid) else { break }
+            supported.formUnion(Parser.supported(bytes, base: base))
+            let next = String(format: "%02X", base + 0x20)
+            if !supported.contains(next) { break }
+            base += 0x20
+        }
+    }
+
     // Adapter identity, voltage, protocol, supported PIDs, VIN, DTC modes, then every sensor.
     @MainActor
     private func fullCheck() async {
-        report = []
+        report = ["Full check running…"]
         let info = await ask("ATI")
         report.append("Adapter: " + Parser.text(info))
         let volts = await ask("ATRV")
@@ -320,15 +336,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         let dp = await ask("ATDP")
         report.append("Protocol: " + Parser.text(dp))
-        for base in [0x00, 0x20, 0x40] {
-            let pid = String(format: "%02X", base)
-            let raw = await ask("01" + pid)
-            if let bytes = Parser.pidBytes(raw, pid: pid) {
-                supported.formUnion(Parser.supported(bytes, base: base))
-            } else {
-                report.append("Mode 01 \(pid): " + (Parser.hint(raw) ?? Parser.text(raw)))
-            }
-        }
+        await loadSupported()
         report.append("Supported PIDs: " + (supported.isEmpty ? "none" : supported.sorted().joined(separator: " ")))
         let vin = await ask("0902", timeout: 8)
         report.append("VIN: " + Parser.text(vin))
@@ -348,24 +356,29 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 report.append("\(s.name): " + (Parser.hint(raw) ?? Parser.text(raw)))
             }
         }
-        report.append("Done.")
+        report[0] = "Full check done"
     }
 
-    // Tries each protocol K-line and CAN on this car's likely list, and reports which one answers 0100.
+    // Tries K-line and CAN protocols in turn. Stops at the first one that answers 0100 and keeps it.
     @MainActor
     private func sweepProtocols() async {
-        report = []
+        report = ["Sweep running…"]
         for p in ["3", "4", "5", "6", "7", "8", "9"] {
             _ = await ask("ATSP" + p)
-            let raw = await ask("0100", timeout: 8)
-            let answered = Parser.pidBytes(raw, pid: "00") != nil
-            report.append("Protocol \(p): " + (answered ? "ANSWERED" : (Parser.hint(raw) ?? Parser.text(raw))))
+            let raw = await ask("0100", timeout: 15)
+            if Parser.pidBytes(raw, pid: "00") != nil {
+                isCAN = Parser.isCAN(p)
+                connected = true
+                await loadSupported()
+                status = "Connected on protocol \(p)"
+                report.append("Protocol \(p): ANSWERED")
+                report[0] = "Sweep done: protocol \(p) answered and is kept until you disconnect"
+                return
+            }
+            report.append("Protocol \(p): " + (Parser.hint(raw) ?? Parser.text(raw)))
         }
         _ = await ask("ATSP0")
-        let reply = await ask("0100", timeout: 15)
-        let dpn = await ask("ATDPN")
-        isCAN = Parser.isCAN(dpn)
-        report.append("Back to auto protocol: " + Parser.text(reply))
+        report[0] = "Sweep done: no protocol 3-9 answered. Ignition on? Wiring? Auto protocol restored."
     }
 
     @MainActor
