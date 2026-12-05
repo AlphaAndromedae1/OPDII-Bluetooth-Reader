@@ -195,6 +195,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
+        if let error, c === notifyChar {
+            status = "Could not open the adapter channel: \(error.localizedDescription)"
+            return
+        }
         guard c === notifyChar, c.isNotifying else { return }
         queue { await self.initAdapter() }
         startLoop()
@@ -312,8 +316,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 dtcs = []
                 dtcStatus = Parser.isClearOK(raw) ? "Codes cleared" : "Car did not confirm the clear"
             } else {
-                dtcs = Parser.dtcs(raw, isCAN: isCAN)
-                dtcStatus = dtcs.isEmpty ? "No codes" : "\(dtcs.count) code(s)"
+                let pending = mode == "07"
+                dtcs = Parser.dtcs(raw, isCAN: isCAN, reply: pending ? "47" : "43")
+                let kind = pending ? "pending" : "stored"
+                dtcStatus = dtcs.isEmpty ? "No \(kind) codes" : "\(dtcs.count) \(kind) code(s)"
             }
         } catch {
             dtcStatus = "Error: \(error.localizedDescription)"
@@ -329,8 +335,13 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         var base = 0x00
         while base < 0x60 {
             let pid = String(format: "%02X", base)
-            let raw = await ask("01" + pid)
-            guard let bytes = Parser.pidBytes(raw, pid: pid) else { break }
+            var raw = await ask("01" + pid)
+            // One retry: a single lost reply must not hide every PID in the blocks after it.
+            if Parser.pidBytes(raw, pid: pid) == nil { raw = await ask("01" + pid) }
+            guard let bytes = Parser.pidBytes(raw, pid: pid) else {
+                supported = []  // a partial list would mark later PIDs "not supported"; empty means unknown, so poll everything
+                return
+            }
             supported.formUnion(Parser.supported(bytes, base: base))
             let next = String(format: "%02X", base + 0x20)
             if !supported.contains(next) { break }
@@ -354,7 +365,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let dp = await ask("ATDP")
         report.append("Protocol: " + Parser.text(dp))
         await loadSupported()
-        report.append("Supported PIDs: " + (supported.isEmpty ? "none" : supported.sorted().joined(separator: " ")))
+        report.append("Supported PIDs: " + (supported.isEmpty ? "unknown (bitmap not read)" : supported.sorted().joined(separator: " ")))
         let vin = await ask("0902", timeout: 8)
         report.append("VIN: " + Parser.text(vin))
         for (name, mode) in [("Stored DTCs", "03"), ("Pending DTCs", "07"), ("Permanent DTCs", "0A")] {

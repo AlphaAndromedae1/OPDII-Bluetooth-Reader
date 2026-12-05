@@ -34,6 +34,9 @@ expect(Parser.dtcs("43 01 33 00 00\r43 01 33 00 00\r>", isCAN: false), ["P0133"]
 expect(Parser.dtcs("0: 43 04 01 33 01 44\r1: 01 55 02 66 00 00\r>", isCAN: true),
        ["P0133", "P0144", "P0155", "P0266"], "CAN multi-frame")
 expect(Parser.dtcs("NO DATA\r>", isCAN: true), [], "no codes")
+expect(Parser.dtcs("47 01 33 00 00\r>", isCAN: false, reply: "47"), ["P0133"], "pending legacy reply 47")
+expect(Parser.dtcs("47 01 01 33\r>", isCAN: true, reply: "47"), ["P0133"], "pending CAN reply 47")
+expect(Parser.dtcs("47 01 33 00 00\r>", isCAN: false), [], "mode 03 parse ignores a 47 line")
 
 expect(Parser.isClearOK("44\r>"), true, "clear confirmed")
 expect(Parser.isClearOK("NO DATA\r>"), false, "clear not confirmed")

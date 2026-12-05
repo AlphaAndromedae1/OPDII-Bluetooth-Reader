@@ -76,21 +76,21 @@ enum Parser {
         return system + digits.joined()
     }
 
-    // Decodes a mode 03 (stored) or 07 (pending) reply. CAN replies have a count byte after 43,
-    // multi-frame CAN arrives as "0: 43 ..." then "1: ..." lines, and legacy replies pad with 00 00.
-    static func dtcs(_ raw: String, isCAN: Bool) -> [String] {
+    // Decodes a mode 03 (stored, answered 43) or 07 (pending, answered 47) reply; pass the reply byte that matches the request.
+    // CAN replies have a count byte after it, multi-frame CAN arrives as "0: 43 ..." then "1: ..." lines, and legacy replies pad with 00 00.
+    static func dtcs(_ raw: String, isCAN: Bool, reply: String = "43") -> [String] {
         var messages: [[UInt8]] = []
         for line in lines(raw) {
             var t = line
             if let marker = t.first, marker.hasSuffix(":") {
                 t.removeFirst()
                 if marker == "0:" {
-                    guard t.first == "43" else { continue }
+                    guard t.first == reply else { continue }
                     messages.append(hexBytes(Array(t.dropFirst())))
                 } else if !messages.isEmpty {
                     messages[messages.count - 1] += hexBytes(t)
                 }
-            } else if t.first == "43" {
+            } else if t.first == reply {
                 messages.append(hexBytes(Array(t.dropFirst())))
             }
         }
