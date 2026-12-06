@@ -10,9 +10,12 @@ struct SensorRow: View {
             if !obd.supported.isEmpty && !obd.supported.contains(sensor.pid) {
                 Text("not supported").foregroundStyle(.secondary)
             } else if let v = obd.values[sensor.pid] {
-                Text(sensor.unit.isEmpty
-                     ? SensorRow.format(v, digits: sensor.digits)
-                     : "\(SensorRow.format(v, digits: sensor.digits)) \(sensor.unit)")
+                let number = sensor.unit.isEmpty
+                    ? SensorRow.format(v, digits: sensor.digits)
+                    : "\(SensorRow.format(v, digits: sensor.digits)) \(sensor.unit)"
+                let note = Parser.note(sensor.pid, v).map { " · \($0)" } ?? ""
+                let bad = Parser.outOfRange(sensor.pid, v, closedLoop: obd.values["03"] == 2)
+                Text(number + note).foregroundStyle(bad ? Color.red : Color.primary)
             } else {
                 Text("—")
             }

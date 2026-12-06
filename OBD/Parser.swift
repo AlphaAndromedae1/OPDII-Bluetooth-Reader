@@ -87,10 +87,36 @@ enum Parser {
         Sensor(pid: "34", name: "Lambda (air-fuel)", unit: "", decode: { b in
             b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
         }, digits: 3),
+        // 1 = open loop, 2 = closed loop. Bits 0x02 and 0x10 mean closed loop.
+        Sensor(pid: "03", name: "Fuel control", unit: "", decode: { b in
+            b.first.map { $0 & 0x12 != 0 ? 2 : 1 }
+        }),
     ]
 
     // The sensors shown on the main screen; the rest are on the Live data screen.
     static let dashboard: Set<String> = ["0C", "0D", "05", "0F", "04", "11", "42"]
+
+    // True when a reading is outside its warning limit (shown red). Rough limits, not manufacturer specs.
+    // Fuel trims and lambda only count in closed loop, where the ECU steers toward stoichiometry.
+    static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool) -> Bool {
+        switch pid {
+        case "05": return v < 70 || v > 110     // coolant: below 70 is still warming up
+        case "06", "07": return closedLoop && abs(v) > 25
+        case "34": return closedLoop && abs(v - 1) > 0.03
+        case "15": return v < 0.1 || v > 0.9    // narrow sensor stuck low or high
+        default: return false
+        }
+    }
+
+    // The word shown beside an O2 or fuel-control reading. Lambda 1.0 is stoichiometric; the narrow sensor switches near 0.45 V.
+    static func note(_ pid: String, _ v: Double) -> String? {
+        switch pid {
+        case "03": return v == 2 ? "Closed loop" : "Open loop"
+        case "34": return v < 0.97 ? "Rich" : (v > 1.03 ? "Lean" : "Stoich")
+        case "15": return v > 0.45 ? "Rich" : "Lean"
+        default: return nil
+        }
+    }
 
     // Splits a raw reply into lines of tokens; drops the '>' prompt, CR, LF and NUL.
     static func lines(_ raw: String) -> [[String]] {
