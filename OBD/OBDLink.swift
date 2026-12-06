@@ -49,6 +49,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
     @Published var recording = false  // each poll cycle adds a CSV row while this is on
     @Published var rowCount = 0
+    // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
+    @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
+        didSet { UserDefaults.standard.set(genericLimits, forKey: "genericLimits") }
+    }
     var csv = ""  // header plus rows; kept in memory only, freed when a new recording starts or the app quits
     private var recordStart = Date()
     static let logPIDs = ["0C", "0D", "0B", "0F", "34"]
@@ -86,7 +90,6 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func disconnect() {
-        recording = false
         if let p = connectedPeripheral { central.cancelPeripheralConnection(p) }
     }
 
@@ -170,6 +173,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         finish(.failure(OBDError.notConnected))
         attached = false
         connected = false
+        recording = false  // a dropped link ends the recording; its rows stay for sharing
         supported = []
         values = [:]
         dtcs = []
@@ -342,7 +346,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // Which sensors each poll cycle asks for. Support list unknown: dashboard only. Support list known: the car's sensors that the dashboard, the open Live data screen or a recording needs.
     private func pollable(_ pid: String) -> Bool {
         if supported.isEmpty { return Parser.dashboard.contains(pid) }
-        return supported.contains(pid) && (liveDataOpen || recording || Parser.dashboard.contains(pid))
+        return supported.contains(pid) && (liveDataOpen || (recording && OBDLink.logPIDs.contains(pid)) || Parser.dashboard.contains(pid))
     }
 
     @MainActor
@@ -428,7 +432,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @MainActor
     private func sweepProtocols() async {
         report = ["Sweep running…"]
-        for p in ["3", "4", "5", "6", "7", "8", "9"] {
+        let protocols = genericLimits ? ["1", "2", "3", "4", "5", "6", "7", "8", "9"] : ["3", "4", "5", "6", "7", "8", "9"]
+        for p in protocols {
             _ = await ask("ATSP" + p)
             let raw = await ask("0100", timeout: 15)
             if Parser.pidBytes(raw, pid: "00") != nil {
@@ -443,7 +448,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             report.append("Protocol \(p): " + (Parser.hint(raw) ?? Parser.text(raw)))
         }
         _ = await ask("ATSP0")
-        report[0] = "Sweep done: no protocol 3-9 answered. Ignition on? Wiring? Auto protocol restored."
+        report[0] = "Sweep done: no protocol answered. Ignition on? Wiring? Auto protocol restored."
     }
 
     @MainActor

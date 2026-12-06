@@ -96,15 +96,15 @@ enum Parser {
     // The sensors shown on the main screen; the rest are on the Live data screen.
     static let dashboard: Set<String> = ["0C", "0D", "05", "0F", "04", "11", "42"]
 
-    // True when a reading is outside its limit (shown red). Limits are from the RSX manual, except lambda (my choice).
+    // True when a reading is outside its limit (shown red). RSX manual values by default; generic rules of thumb when generic is set.
     // Trims and lambda only count in closed loop, where the ECU steers toward stoichiometry.
-    static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool) -> Bool {
+    static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool, generic: Bool = false) -> Bool {
         switch pid {
-        case "05": return v < 80 || v > 100                   // manual: about 80-100 C warmed up; red while warming
-        case "06": return closedLoop && (v < -30 || v > 50)   // manual: short-term trim operates 0.7-1.5
-        case "07": return closedLoop && (v < -19 || v > 17)   // manual: long-term trim stays in 0.81-1.17 (P0171 check)
-        case "34": return closedLoop && abs(v - 1) > 0.03     // not in the manual
-        case "15": return v < 0.1 || v > 0.9                  // manual: secondary O2 about 0.1-0.9 V at idle
+        case "05": return generic ? (v < 70 || v > 110) : (v < 80 || v > 100)   // RSX manual: about 80-100 C warmed up
+        case "06": return closedLoop && (generic ? abs(v) > 25 : (v < -30 || v > 50))   // RSX manual: short-term trim 0.7-1.5
+        case "07": return closedLoop && (generic ? abs(v) > 25 : (v < -19 || v > 17))   // RSX manual: long-term trim 0.81-1.17
+        case "34": return closedLoop && abs(v - 1) > 0.03     // not in any manual; same for both
+        case "15": return v < 0.1 || v > 0.9                  // RSX manual: secondary O2 about 0.1-0.9 V at idle
         default: return false
         }
     }

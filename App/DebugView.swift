@@ -13,12 +13,14 @@ struct DebugView: View {
                 Text(obd.status)
             }
 
-            Section("Acura RSX") {
-                Text("Start with Full check, ignition on and engine off. If the car gives NO DATA, run the protocol sweep. RSX models from this era can use K-line (protocols 3–5) or CAN (6–9) depending on year and market. The sweep stops at the first protocol that answers and keeps it until you disconnect.")
+            Section(obd.genericLimits ? "Other vehicle" : "Acura RSX") {
+                Text(obd.genericLimits
+                     ? "Start with Full check, ignition on and engine off. If the car gives NO DATA, run the protocol sweep. The sweep tries J1850 (protocols 1-2), then K-line and CAN (3-9), and keeps the first protocol that answers until you disconnect."
+                     : "Start with Full check, ignition on and engine off. If the car gives NO DATA, run the protocol sweep. RSX models from this era can use K-line (protocols 3–5) or CAN (6–9) depending on year and market. The sweep stops at the first protocol that answers and keeps it until you disconnect.")
                     .font(.footnote)
                 Button("Full check") { obd.runFullCheck() }
                     .disabled(!obd.attached || obd.busy)
-                Button("Protocol sweep (up to two minutes)") { obd.runSweep() }
+                Button("Protocol sweep (can take minutes)") { obd.runSweep() }
                     .disabled(!obd.attached || obd.busy)
             }
 

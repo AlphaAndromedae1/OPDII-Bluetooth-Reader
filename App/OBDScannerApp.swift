@@ -30,9 +30,17 @@ struct ContentView: View {
                     }
                 }
 
+                Section("Vehicle") {
+                    Toggle("Not an Acura RSX", isOn: $obd.genericLimits)
+                    Text("Off: limits from the Acura RSX repair manual. On: generic rules of thumb for other cars, not manufacturer specs.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 if obd.connected {
                     Section("Live data") {
-                        ForEach(Parser.sensors.filter { Parser.dashboard.contains($0.pid) }, id: \.pid) { s in
+                        // Dashboard sensors the car doesn't report are left out, not shown as "not supported".
+                        ForEach(Parser.sensors.filter { Parser.dashboard.contains($0.pid) && (obd.supported.isEmpty || obd.supported.contains($0.pid)) }, id: \.pid) { s in
                             SensorRow(sensor: s)
                         }
                         NavigationLink("All live data") { LiveDataView() }
@@ -50,6 +58,13 @@ struct ContentView: View {
                         }
                     }
                     .disabled(obd.busy)
+                }
+
+                // Shown after a disconnect too, so a drive's recording can still be exported.
+                if obd.rowCount > 0 && !obd.recording {
+                    Section("Recording") {
+                        ShareLink("Share last recording (\(obd.rowCount) rows)", item: obd.csv)
+                    }
                 }
 
                 Section {

@@ -13,9 +13,10 @@ struct SensorRow: View {
                 let number = sensor.unit.isEmpty
                     ? SensorRow.format(v, digits: sensor.digits)
                     : "\(SensorRow.format(v, digits: sensor.digits)) \(sensor.unit)"
-                let note = Parser.note(sensor.pid, v).map { " · \($0)" } ?? ""
-                let bad = Parser.outOfRange(sensor.pid, v, closedLoop: obd.values["03"] == 2)
-                Text(number + note).foregroundStyle(bad ? Color.red : Color.primary)
+                // Fuel control shows its label only: the number is just the code.
+                let parts = [sensor.pid == "03" ? nil : number, Parser.note(sensor.pid, v)].compactMap { $0 }
+                let bad = Parser.outOfRange(sensor.pid, v, closedLoop: obd.values["03"] == 2, generic: obd.genericLimits)
+                Text(parts.joined(separator: " · ")).foregroundStyle(bad ? Color.red : Color.primary)
             } else {
                 Text("—")
             }
@@ -39,6 +40,13 @@ struct LiveDataView: View {
 
     var body: some View {
         List {
+            Section("Recording") {
+                Button(obd.recording ? "Stop recording" : "Start recording") { obd.toggleRecording() }
+                    .disabled(!obd.connected && !obd.recording)
+                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. Go back to the main screen while recording for faster rows. Recordings are not saved to disk.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             Section {
                 Text("Refreshes while connected and this screen is open. Lists the sensors the car reports; until its list is read, only the dashboard sensors are shown.")
                     .font(.footnote)
@@ -47,15 +55,6 @@ struct LiveDataView: View {
             Section("Sensors") {
                 ForEach(rows, id: \.pid) { s in
                     SensorRow(sensor: s)
-                }
-            }
-            Section("Recording") {
-                Button(obd.recording ? "Stop recording" : "Start recording") { obd.toggleRecording() }
-                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. Recordings are not saved to disk.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                if !obd.recording && obd.rowCount > 0 {
-                    ShareLink("Share \(obd.rowCount) rows as CSV", item: obd.csv)
                 }
             }
         }
