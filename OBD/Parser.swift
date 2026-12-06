@@ -96,14 +96,15 @@ enum Parser {
     // The sensors shown on the main screen; the rest are on the Live data screen.
     static let dashboard: Set<String> = ["0C", "0D", "05", "0F", "04", "11", "42"]
 
-    // True when a reading is outside its warning limit (shown red). Rough limits, not manufacturer specs.
-    // Fuel trims and lambda only count in closed loop, where the ECU steers toward stoichiometry.
+    // True when a reading is outside its limit (shown red). Limits are from the RSX manual, except lambda (my choice).
+    // Trims and lambda only count in closed loop, where the ECU steers toward stoichiometry.
     static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool) -> Bool {
         switch pid {
-        case "05": return v < 70 || v > 110     // coolant: below 70 is still warming up
-        case "06", "07": return closedLoop && abs(v) > 25
-        case "34": return closedLoop && abs(v - 1) > 0.03
-        case "15": return v < 0.1 || v > 0.9    // narrow sensor stuck low or high
+        case "05": return v < 80 || v > 100                   // manual: about 80-100 C warmed up; red while warming
+        case "06": return closedLoop && (v < -30 || v > 50)   // manual: short-term trim operates 0.7-1.5
+        case "07": return closedLoop && (v < -19 || v > 17)   // manual: long-term trim stays in 0.81-1.17 (P0171 check)
+        case "34": return closedLoop && abs(v - 1) > 0.03     // not in the manual
+        case "15": return v < 0.1 || v > 0.9                  // manual: secondary O2 about 0.1-0.9 V at idle
         default: return false
         }
     }
