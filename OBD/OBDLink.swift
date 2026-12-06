@@ -46,6 +46,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var buffer = ""
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
+    var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
 
     override init() {
         super.init()
@@ -296,8 +297,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                     await action()
                     self.busy = !self.jobs.isEmpty
                 } else if self.connected {
-                    // Skip PIDs the car said it doesn't support, so each one doesn't cost a timeout every cycle.
-                    for s in Parser.sensors where self.connected && self.jobs.isEmpty && (self.supported.isEmpty || self.supported.contains(s.pid)) {
+                    // Only the sensors pollable() picks. Unsupported PIDs are skipped so each doesn't cost a timeout every cycle.
+                    for s in Parser.sensors where self.connected && self.jobs.isEmpty && self.pollable(s.pid) {
                         let raw = try? await self.send("01" + s.pid, timeout: 2)
                         let bytes = raw.flatMap { Parser.pidBytes($0, pid: s.pid) }
                         self.values[s.pid] = bytes.flatMap(s.decode)  // nil removes the value, so the row shows "—"
@@ -306,6 +307,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
+    }
+
+    // Which sensors each poll cycle asks for. Support list unknown: dashboard only. Support list known: the car's sensors that the dashboard or the open Live data screen needs.
+    private func pollable(_ pid: String) -> Bool {
+        if supported.isEmpty { return Parser.dashboard.contains(pid) }
+        return supported.contains(pid) && (liveDataOpen || Parser.dashboard.contains(pid))
     }
 
     @MainActor

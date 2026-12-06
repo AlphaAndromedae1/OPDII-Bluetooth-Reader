@@ -32,15 +32,10 @@ struct ContentView: View {
 
                 if obd.connected {
                     Section("Live data") {
-                        ForEach(Parser.sensors, id: \.pid) { s in
-                            LabeledContent(s.name) {
-                                if !obd.supported.isEmpty && !obd.supported.contains(s.pid) {
-                                    Text("not supported").foregroundStyle(.secondary)
-                                } else {
-                                    Text(obd.values[s.pid].map { "\(String(format: "%g", $0)) \(s.unit)" } ?? "—")
-                                }
-                            }
+                        ForEach(Parser.sensors.filter { Parser.dashboard.contains($0.pid) }, id: \.pid) { s in
+                            SensorRow(sensor: s)
                         }
+                        NavigationLink("All live data") { LiveDataView() }
                     }
 
                     Section("Trouble codes") {

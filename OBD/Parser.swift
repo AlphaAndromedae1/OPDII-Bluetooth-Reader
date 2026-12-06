@@ -7,6 +7,7 @@ enum Parser {
         let name: String
         let unit: String
         let decode: ([UInt8]) -> Double?
+        var digits = 1  // decimal places shown in the app
     }
 
     static let sensors: [Sensor] = [
@@ -31,7 +32,61 @@ enum Parser {
         Sensor(pid: "42", name: "Module voltage", unit: "V", decode: { b in
             b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 1000 : nil
         }),
+        Sensor(pid: "06", name: "Short-term fuel trim B1", unit: "%", decode: { b in
+            b.first.map { (Double($0) - 128) * 100 / 128 }
+        }),
+        Sensor(pid: "07", name: "Long-term fuel trim B1", unit: "%", decode: { b in
+            b.first.map { (Double($0) - 128) * 100 / 128 }
+        }),
+        Sensor(pid: "0A", name: "Fuel pressure", unit: "kPa", decode: { b in
+            b.first.map { Double($0) * 3 }
+        }),
+        Sensor(pid: "0B", name: "Intake manifold pressure", unit: "kPa", decode: { b in
+            b.first.map { Double($0) }
+        }),
+        Sensor(pid: "0E", name: "Timing advance", unit: "°", decode: { b in
+            b.first.map { Double($0) / 2 - 64 }
+        }),
+        Sensor(pid: "10", name: "MAF airflow", unit: "g/s", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 100 : nil
+        }),
+        Sensor(pid: "15", name: "O2 sensor B1 S2 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "1F", name: "Engine run time", unit: "s", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) : nil
+        }),
+        Sensor(pid: "21", name: "Distance with MIL on", unit: "km", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) : nil
+        }),
+        Sensor(pid: "2F", name: "Fuel level", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "30", name: "Warm-ups since codes cleared", unit: "", decode: { b in
+            b.first.map { Double($0) }
+        }),
+        Sensor(pid: "31", name: "Distance since codes cleared", unit: "km", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) : nil
+        }),
+        Sensor(pid: "33", name: "Barometric pressure", unit: "kPa", decode: { b in
+            b.first.map { Double($0) }
+        }),
+        Sensor(pid: "43", name: "Absolute engine load", unit: "%", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) * 100 / 255 : nil
+        }),
+        Sensor(pid: "46", name: "Ambient air temp", unit: "°C", decode: { b in
+            b.first.map { Double($0) - 40 }
+        }),
+        Sensor(pid: "49", name: "Accelerator pedal", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "5C", name: "Engine oil temp", unit: "°C", decode: { b in
+            b.first.map { Double($0) - 40 }
+        }),
     ]
+
+    // The sensors shown on the main screen; the rest are on the Live data screen.
+    static let dashboard: Set<String> = ["0C", "0D", "05", "0F", "04", "11", "42"]
 
     // Splits a raw reply into lines of tokens; drops the '>' prompt, CR, LF and NUL.
     static func lines(_ raw: String) -> [[String]] {
