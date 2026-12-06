@@ -46,6 +46,15 @@ struct LiveDataView: View {
                     SensorRow(sensor: s)
                 }
             }
+            Section("Recording") {
+                Button(obd.recording ? "Stop recording" : "Start recording") { obd.toggleRecording() }
+                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. Recordings are not saved to disk.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if !obd.recording && obd.rowCount > 0 {
+                    ShareLink("Share \(obd.rowCount) rows as CSV", item: obd.csv)
+                }
+            }
         }
         .navigationTitle("Live data")
         .onAppear { obd.liveDataOpen = true }

@@ -47,6 +47,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
+    @Published var recording = false  // each poll cycle adds a CSV row while this is on
+    @Published var rowCount = 0
+    var csv = ""  // header plus rows; kept in memory only, freed when a new recording starts or the app quits
+    private var recordStart = Date()
+    static let logPIDs = ["0C", "0D", "0B", "0F", "34"]
+    static let logHeader = "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda"
 
     override init() {
         super.init()
@@ -80,7 +86,27 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func disconnect() {
+        recording = false
         if let p = connectedPeripheral { central.cancelPeripheralConnection(p) }
+    }
+
+    // Starting again replaces the last recording. Stopping keeps its rows for sharing.
+    func toggleRecording() {
+        if recording { recording = false; return }
+        csv = OBDLink.logHeader + "\n"
+        rowCount = 0
+        recordStart = Date()
+        recording = true
+    }
+
+    private func record(_ cycle: [String: Double]) {
+        csv += Parser.csvRow(time: Date().timeIntervalSince(recordStart), values: cycle, pids: OBDLink.logPIDs) + "\n"
+        rowCount += 1
+    }
+
+    // The debugger log is capped so a long session doesn't grow it without limit.
+    private func addLog(_ text: String) {
+        log = Parser.trimmed(log + text, keep: 300)
     }
 
     // mode "03" stored codes, "07" pending codes, "04" clear codes.
@@ -160,7 +186,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // MARK: Peripheral discovery
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
-        log += "Services: \((p.services ?? []).map { $0.uuid.uuidString }.joined(separator: ", "))\n"
+        addLog("Services: \((p.services ?? []).map { $0.uuid.uuidString }.joined(separator: ", "))\n")
         // GAP, GATT and device-info have no ELM channel, and their indicate characteristics confuse the pick.
         let skip: Set<CBUUID> = [CBUUID(string: "1800"), CBUUID(string: "1801"), CBUUID(string: "180A")]
         let services = (p.services ?? []).filter { !skip.contains($0.uuid) }
@@ -191,7 +217,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         writeChar = w
         notifyChar = n
-        log += "Notify \(n.uuid.uuidString), write \(w.uuid.uuidString)\n"
+        addLog("Notify \(n.uuid.uuidString), write \(w.uuid.uuidString)\n")
         p.setNotifyValue(true, for: n)
     }
 
@@ -215,7 +241,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard let data = c.value else { return }
         // Not String(data:encoding:.ascii): one stray byte from a clone would drop the chunk holding '>'.
         let text = String(decoding: data, as: UTF8.self)
-        log += text
+        addLog(text)
         if log.utf8.count > 100_000 { log = String(log.suffix(80_000)) }  // utf8.count is O(1); log.count is O(n) per notification
         buffer += text
         if buffer.contains(">") { finish(.success(buffer)) }
@@ -234,7 +260,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 }
             }
             buffer = ""
-            log += "> \(cmd)\n"
+            addLog("> \(cmd)\n")
             // shortcut: a reply that arrives after its timeout can leak into the next command, add command IDs if the log shows it
             let item = DispatchWorkItem { [weak self] in self?.finish(.failure(OBDError.timeout)) }
             timeoutItem = item
@@ -298,21 +324,25 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                     self.busy = !self.jobs.isEmpty
                 } else if self.connected {
                     // Only the sensors pollable() picks. Unsupported PIDs are skipped so each doesn't cost a timeout every cycle.
+                    var cycle: [String: Double] = [:]  // this cycle's readings, for a recording row
                     for s in Parser.sensors where self.connected && self.jobs.isEmpty && self.pollable(s.pid) {
                         let raw = try? await self.send("01" + s.pid, timeout: 2)
                         let bytes = raw.flatMap { Parser.pidBytes($0, pid: s.pid) }
-                        self.values[s.pid] = bytes.flatMap(s.decode)  // nil removes the value, so the row shows "—"
+                        let v = bytes.flatMap(s.decode)
+                        self.values[s.pid] = v  // nil removes the value, so the row shows "—"
+                        cycle[s.pid] = v
                     }
+                    if self.recording { self.record(cycle) }
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
     }
 
-    // Which sensors each poll cycle asks for. Support list unknown: dashboard only. Support list known: the car's sensors that the dashboard or the open Live data screen needs.
+    // Which sensors each poll cycle asks for. Support list unknown: dashboard only. Support list known: the car's sensors that the dashboard, the open Live data screen or a recording needs.
     private func pollable(_ pid: String) -> Bool {
         if supported.isEmpty { return Parser.dashboard.contains(pid) }
-        return supported.contains(pid) && (liveDataOpen || Parser.dashboard.contains(pid))
+        return supported.contains(pid) && (liveDataOpen || recording || Parser.dashboard.contains(pid))
     }
 
     @MainActor

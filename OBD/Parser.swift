@@ -83,6 +83,10 @@ enum Parser {
         Sensor(pid: "5C", name: "Engine oil temp", unit: "°C", decode: { b in
             b.first.map { Double($0) - 40 }
         }),
+        // Wide-range O2 bank 1 sensor 1: first two bytes are lambda (1.0 = stoichiometric). Formula unverified on this car.
+        Sensor(pid: "34", name: "Lambda (air-fuel)", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
     ]
 
     // The sensors shown on the main screen; the rest are on the Live data screen.
@@ -160,6 +164,17 @@ enum Parser {
             }
         }
         return codes
+    }
+
+    // Keeps only the last `keep` lines, so the debugger log stays bounded during a long session.
+    static func trimmed(_ log: String, keep: Int) -> String {
+        let lines = log.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.count > keep ? lines.suffix(keep).joined(separator: "\n") : log
+    }
+
+    // One recording row: the time, then each PID's value, blank when the car gave no answer that cycle.
+    static func csvRow(time: Double, values: [String: Double], pids: [String]) -> String {
+        ([String(format: "%.2f", time)] + pids.map { values[$0].map { String(format: "%g", $0) } ?? "" }).joined(separator: ",")
     }
 
     // A reply on one line per row, for the debugger: "41 0C 1A F8 | 41 0D 3C".
