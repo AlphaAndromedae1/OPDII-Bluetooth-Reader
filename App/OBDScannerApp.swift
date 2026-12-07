@@ -56,6 +56,16 @@ struct ContentView: View {
                         ForEach(obd.dtcs, id: \.self) { code in
                             Text(code).font(.system(.body, design: .monospaced))
                         }
+                        Button("Check readiness and warning light") { obd.runReadiness() }
+                        if let r = obd.readiness {
+                            Text(r.summary).font(.footnote)
+                        } else if !obd.readinessNote.isEmpty {
+                            Text(obd.readinessNote).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("Read freeze frame") { obd.runFreezeFrame() }
+                        ForEach(Array(obd.freezeFrame.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.system(.footnote, design: .monospaced))
+                        }
                     }
                     .disabled(obd.busy)
                 }
@@ -64,6 +74,7 @@ struct ContentView: View {
                 if let file = obd.recordingFile, !obd.recording {
                     Section("Recording") {
                         ShareLink("Share last recording", item: file)
+                        NavigationLink("Graph last recording") { RecordingView(file: file) }
                     }
                 }
 

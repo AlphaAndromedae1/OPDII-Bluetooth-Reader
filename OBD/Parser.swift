@@ -267,6 +267,80 @@ enum Parser {
         }
         return out
     }
+
+    // Emissions readiness from PID 01 (A B C D), spark-ignition layout. Diesel engines are flagged, not decoded.
+    static func readiness(_ bytes: [UInt8]) -> Readiness? {
+        guard bytes.count >= 4 else { return nil }
+        let (a, b, c, d) = (bytes[0], bytes[1], bytes[2], bytes[3])
+        let mil = a & 0x80 != 0
+        let count = Int(a & 0x7F)
+        guard b & 0x08 == 0 else { return Readiness(mil: mil, dtcCount: count, diesel: true, monitors: []) }
+        // Availability bits are 1 when the test exists; completeness bits are 0 when it is done.
+        var monitors: [Readiness.Monitor] = []
+        for (i, name) in ["Misfire", "Fuel system", "Components"].enumerated() where b & (1 << i) != 0 {
+            monitors.append(Readiness.Monitor(name: name, ready: b & (0x10 << i) == 0))
+        }
+        let other = ["Catalyst", "Heated catalyst", "Evaporative system", "Secondary air", "Particulate filter", "O2 sensor", "O2 sensor heater", "EGR / VVT"]
+        for (i, name) in other.enumerated() where c & (1 << i) != 0 {
+            monitors.append(Readiness.Monitor(name: name, ready: d & (1 << i) == 0))
+        }
+        return Readiness(mil: mil, dtcCount: count, diesel: false, monitors: monitors)
+    }
+
+    // The code that set the freeze frame (mode 02, PID 02, frame 0). Nil when none is stored.
+    static func freezeDTC(_ raw: String) -> String? {
+        for line in lines(raw) where line.count >= 5 && line[0] == "42" && line[1] == "02" && line[2] == "00" {
+            let b = hexBytes(Array(line.dropFirst(3)))
+            guard b.count >= 2, b[0] != 0 || b[1] != 0 else { return nil }
+            return dtcCode(b[0], b[1])
+        }
+        return nil
+    }
+
+    // One value from the freeze frame (mode 02, frame 0): the data bytes after "42 <pid> 00", or nil.
+    static func freezeBytes(_ raw: String, pid: String) -> [UInt8]? {
+        for line in lines(raw) where line.count >= 3 && line[0] == "42" && line[1].uppercased() == pid && line[2] == "00" {
+            return hexBytes(Array(line.dropFirst(3)))
+        }
+        return nil
+    }
+
+    // Splits a recording into rows: the time, then one value per column, blank cells as nil. The header line is skipped.
+    static func recordingRows(_ csv: String) -> [RecordingRow] {
+        csv.split(separator: "\n").dropFirst().compactMap { line in
+            let cells = line.split(separator: ",", omittingEmptySubsequences: false).map { String($0) }
+            guard let time = cells.first.flatMap({ Double($0) }) else { return nil }
+            return RecordingRow(time: time, values: cells.dropFirst().map { Double($0) })
+        }
+    }
+
+    // Keeps at most `max` evenly spaced items, so a long recording still draws at once.
+    static func downsample<T>(_ items: [T], to max: Int) -> [T] {
+        guard max > 0, items.count > max else { return items }
+        let step = (items.count + max - 1) / max
+        return stride(from: 0, to: items.count, by: step).map { items[$0] }
+    }
+
+    // Escapes text for an HTML page, so a reply can't break the markup.
+    static func escapeHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    // A self-contained report page: a title, then one list per section.
+    static func reportHTML(title: String, sections: [(heading: String, lines: [String])]) -> String {
+        let t = escapeHTML(title)
+        var page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>\(t)</title>"
+        page += "<style>body{font-family:-apple-system,sans-serif;margin:16px}li{margin:3px 0}</style></head><body><h1>\(t)</h1>"
+        for section in sections {
+            page += "<h2>\(escapeHTML(section.heading))</h2><ul>"
+            page += section.lines.map { "<li>\(escapeHTML($0))</li>" }.joined()
+            page += "</ul>"
+        }
+        return page + "</body></html>"
+    }
 }
 
 // The CSV recording: one row per poll cycle while active. Storage writes the rows to disk as they come.
@@ -311,4 +385,31 @@ struct ReplyMatcher {
     }
 
     mutating func reset() { owed = 0 }
+}
+
+// Emissions readiness from PID 01. A monitor is ready once its completeness bit is 0.
+struct Readiness {
+    struct Monitor {
+        let name: String
+        let ready: Bool
+    }
+    let mil: Bool            // warning light on
+    let dtcCount: Int        // codes stored since they were cleared
+    let diesel: Bool         // compression-ignition engine: the monitors are not decoded
+    let monitors: [Monitor]  // only the tests this car has
+
+    var notReady: [String] { monitors.filter { !$0.ready }.map { $0.name } }
+
+    var summary: String {
+        let light = mil ? "Warning light on" : "Warning light off"
+        let codes = "\(light), \(dtcCount) code(s) stored"
+        if diesel { return codes + ". Diesel readiness is not decoded." }
+        return notReady.isEmpty ? codes + ". All monitors ready" : codes + ". Not ready: " + notReady.joined(separator: ", ")
+    }
+}
+
+// One row of a recording: the time, then one value per column (nil for a blank cell).
+struct RecordingRow {
+    let time: Double
+    let values: [Double?]
 }

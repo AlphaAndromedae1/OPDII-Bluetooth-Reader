@@ -152,6 +152,41 @@ matcher.timedOut()
 matcher.reset()
 expect(matcher.answer(), true, "reset forgets timed-out commands")
 
+// Emissions readiness (PID 01): a completeness bit of 0 means the test is done; B3 set means diesel.
+let r1 = Parser.readiness([0x83, 0x07, 0x07, 0x04])!
+expect(r1.mil, true, "warning light on from A7")
+expect(r1.dtcCount, 3, "three codes from A6-A0")
+expect(r1.monitors.count, 6, "three common and three engine tests are supported")
+expect(r1.notReady, ["Evaporative system"], "only the evaporative test is incomplete")
+expect(r1.summary, "Warning light on, 3 code(s) stored. Not ready: Evaporative system", "readiness summary")
+let r2 = Parser.readiness([0x00, 0x17, 0x00, 0x00])!
+expect(r2.notReady, ["Misfire"], "misfire incomplete, the others done")
+expect(r2.mil, false, "warning light off")
+expect(Parser.readiness([0x00, 0x08, 0x00, 0x00])!.diesel, true, "B3 set means diesel")
+expect(Parser.readiness([0x00, 0x00, 0x00]) == nil, true, "readiness needs four bytes")
+
+// Freeze frame: the code that set it, and each value from frame 0.
+expect(Parser.freezeBytes("42 0C 00 1A F8\r>", pid: "0C") ?? [], [0x1A, 0xF8], "freeze frame RPM bytes")
+expect(Parser.freezeBytes("41 0C 1A F8\r>", pid: "0C") == nil, true, "a live reply is not a freeze frame")
+expect(Parser.freezeDTC("42 02 00 01 33\r>"), "P0133", "freeze frame code")
+expect(Parser.freezeDTC("42 02 00 00 00\r>"), nil, "no code stored")
+expect(Parser.freezeDTC("NO DATA\r>"), nil, "no freeze frame")
+
+// Recordings: rows split at commas, blanks as nil, and long ones thinned evenly.
+let recRows = Parser.recordingRows("time_s,rpm,speed_kmh\n1.00,1726,\n2.50,,60\n")
+expect(recRows.count, 2, "two rows after the header")
+expect(recRows[0].time, 1.0, "time read")
+expect(recRows[0].values[0], 1726.0, "RPM cell read")
+expect(recRows[0].values[1] == nil, true, "blank speed cell is nil")
+expect(recRows[1].values[0] == nil, true, "blank RPM cell is nil")
+expect(recRows[1].values[1], 60.0, "speed read on the second row")
+expect(Parser.downsample(Array(0..<10), to: 4), [0, 3, 6, 9], "long recordings are thinned evenly")
+expect(Parser.downsample(Array(0..<3), to: 4), [0, 1, 2], "short recordings are kept whole")
+
+// HTML report: replies are escaped, so they can't add markup.
+expect(Parser.escapeHTML("<a href=\"x\">&</a>"), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;", "HTML text is escaped")
+expect(Parser.reportHTML(title: "T", sections: [("Codes", ["<script>"])]).contains("&lt;script&gt;"), true, "report escapes a reply")
+
 // Storage: each test gets its own folder. Writes reach disk at once, a relaunch keeps the last run, and the caps and cleanup hold.
 func freshFolder() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)", isDirectory: true)

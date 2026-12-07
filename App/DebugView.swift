@@ -72,6 +72,16 @@ struct DebugView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            Section("Report") {
+                Button("Make HTML report") { obd.makeReport() }
+                if let file = obd.reportFile {
+                    ShareLink("Share last report", item: file)
+                }
+                Text("A page with the full check, codes, readiness and freeze frame. It includes your car's VIN if the full check has read it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Log") {
                 ShareLink("Share report and log", item: ExportText(make: { obd.exportText }),
                           preview: SharePreview("OBD Scanner report", image: Image(systemName: "doc.text")))

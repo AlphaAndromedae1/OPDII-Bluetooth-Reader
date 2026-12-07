@@ -38,6 +38,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published var dtcStatus = ""
     @Published var report: [String] = []  // result of the last debugger action
     @Published var log = ""
+    @Published var readiness: Readiness?  // last emissions readiness read; nil until it is read
+    @Published var readinessNote = ""  // why the readiness isn't shown, when it isn't
+    @Published var freezeFrame: [String] = []  // the code that set the freeze frame, then its values
+    @Published var reportFile: URL?  // the last HTML report, for sharing from the Debugger
 
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
@@ -191,6 +195,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     func runFullCheck() { queue("full check") { await self.fullCheck() } }
     func runSweep() { queue("protocol sweep") { await self.sweepProtocols() } }
+    func runReadiness() { queue("readiness") { await self.readinessRead() } }
+    func runFreezeFrame() { queue("freeze frame") { await self.freezeFrameRead() } }
     func sendRaw(_ cmd: String) { queue("command \(cmd)") { await self.rawCommand(cmd) } }
 
     // Actions run in order, one at a time, on the polling loop. A second tap queues behind the first instead of replacing it.
@@ -257,6 +263,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         values = [:]
         dtcs = []
         dtcStatus = ""
+        readiness = nil  // these belong to the car just disconnected
+        readinessNote = ""
+        freezeFrame = []
         jobs = []
         busy = false
         connectedPeripheral = nil
@@ -482,6 +491,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             let raw = try await send(mode, timeout: 6)
             if mode == "04" {
                 dtcs = []
+                readiness = nil  // clearing resets the monitors and the freeze frame, so the old values are stale
+                readinessNote = ""
+                freezeFrame = []
                 dtcStatus = Parser.isClearOK(raw) ? "Codes cleared" : "Car did not confirm the clear"
             } else {
                 let pending = mode == "07"
@@ -586,5 +598,58 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let reply = await ask(cmd, timeout: 8)
         report = ["> \(cmd)  \(Parser.text(reply))"]
         if let h = Parser.hint(reply) { report.append(h) }
+    }
+
+    // Mode 01 PID 01: warning light, code count, and which emissions tests are done.
+    @MainActor
+    private func readinessRead() async {
+        let raw = await ask("0101")
+        readiness = Parser.readiness(Parser.pidBytes(raw, pid: "01") ?? [])
+        readinessNote = readiness == nil ? (Parser.hint(raw) ?? "No readiness reply from the car.") : ""
+        addEvent("Readiness: " + (readiness?.summary ?? readinessNote) + "\n")
+    }
+
+    // Mode 02: the code that set the freeze frame, then the dashboard and lambda values it recorded.
+    @MainActor
+    private func freezeFrameRead() async {
+        let raw = await ask("020200")  // mode, PID, frame 0: the standard request form
+        guard let code = Parser.freezeDTC(raw) else {
+            freezeFrame = ["No freeze frame stored" + (Parser.hint(raw).map { " (\($0))" } ?? "")]
+            addEvent("Freeze frame: \(freezeFrame[0])\n")
+            return
+        }
+        var lines = ["Code that set it: \(code)"]
+        let wanted = Parser.dashboard.union(Parser.csvPIDs)
+        for s in Parser.sensors where wanted.contains(s.pid) && (supported.isEmpty || supported.contains(s.pid)) {
+            let reply = await ask("02" + s.pid + "00", timeout: 3)
+            if let bytes = Parser.freezeBytes(reply, pid: s.pid), let v = s.decode(bytes) {
+                lines.append("\(s.name): \(String(format: "%g", v)) \(s.unit)")
+            } else {
+                lines.append("\(s.name): no value")
+            }
+        }
+        freezeFrame = lines
+        addEvent("Freeze frame: " + lines.joined(separator: "; ") + "\n")
+    }
+
+    // Writes an HTML page with the last full check, codes, readiness and freeze frame. It goes to the temporary folder, so it is not kept.
+    func makeReport() {
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
+        let sections: [(heading: String, lines: [String])] = [
+            ("Full check", report.isEmpty ? ["Not run yet"] : report),
+            ("Trouble codes", dtcs.isEmpty ? ["None read"] : dtcs),
+            ("Supported PIDs", [supported.isEmpty ? "Not read" : supported.sorted().joined(separator: " ")]),
+            ("Readiness", [readiness?.summary ?? (readinessNote.isEmpty ? "Not read" : readinessNote)]),
+            ("Freeze frame", freezeFrame.isEmpty ? ["Not read"] : freezeFrame),
+        ]
+        let page = Parser.reportHTML(title: "OBD report, \(stamp)", sections: sections)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("OBD report.html")
+        do {
+            try page.write(to: url, atomically: true, encoding: .utf8)
+            reportFile = url
+            addEvent("Report written\n")
+        } catch {
+            addEvent("Report not written: \(error.localizedDescription)\n")
+        }
     }
 }
