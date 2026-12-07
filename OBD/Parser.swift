@@ -118,6 +118,12 @@ enum Parser {
         return liveDataOpen || dashboard.contains(pid) || fuelPIDs.contains(pid)
     }
 
+    // The request for one PID. On K-line one ECU answers, so "1" (one reply expected) lets the adapter move on as soon as the reply
+    // arrives. The adapter still waits its P3 delay (PP 1D, about 59 ms) before each K-line request, so the ECU's spacing is unchanged.
+    static func pollCommand(_ pid: String, isCAN: Bool, fast: Bool) -> String {
+        "01" + pid + (fast && !isCAN ? "1" : "")
+    }
+
     // Keeps the main screen's readings and the fuel ones, which are polled all the time. Others are dropped, so they cannot look current when the Live data screen reopens.
     static func keepDashboard(_ values: [String: Double]) -> [String: Double] {
         values.filter { dashboard.contains($0.key) || fuelPIDs.contains($0.key) }

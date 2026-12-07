@@ -85,6 +85,13 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             if alertsOn { requestAlertPermission() }
         }
     }
+    // One reply expected per K-line PID request. Read every cycle, so a change takes effect at once. Off to compare recordings.
+    @Published var fastPolling = UserDefaults.standard.object(forKey: "fastPolling") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(fastPolling, forKey: "fastPolling")
+            addEvent("Fast polling \(fastPolling ? "on" : "off")\n")
+        }
+    }
     private var lastAlert: [String: Date] = [:]  // when each alert last went out, so one can't repeat every cycle
     private var badSince: [String: Date] = [:]  // when each alert condition began, while it holds
     private var lastTrimVerdict = ""  // the last trim verdict logged, so a change is logged once
@@ -296,6 +303,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         lastFuelTick = nil
         run = nil  // a run can't carry over a dropped link: its speed samples would have a gap
         lastTrimVerdict = ""
+        badSince = [:]  // an alert condition from before the drop must not carry over and fire on reconnect
         dtcs = []
         dtcStatus = ""
         fullCheckReport = []  // these belong to the car just disconnected
@@ -443,6 +451,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private func initAdapter() async {
         lastSetup = Date()
         do {
+            let info = await ask("ATI", timeout: 3)  // logged so the adapter's version is in every events log
+            addEvent("Adapter: \(Parser.text(info))\n")
             for cmd in ["ATZ", "ATE0", "ATL0", "ATH0", "ATSP0"] {
                 _ = try await send(cmd, timeout: 5)
             }
@@ -450,6 +460,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             let reply = try await send("0100", timeout: 15)
             let dpn = try await send("ATDPN", timeout: 3)
             isCAN = Parser.isCAN(dpn)
+            let mode = isCAN ? "CAN, one request per PID" : (fastPolling ? "K-line, one reply expected per request" : "K-line, adapter timer per request")
+            addEvent("Polling: \(mode)\n")
             connected = true
             if Parser.pidBytes(reply, pid: "00") != nil {
                 await loadSupported()
@@ -477,39 +489,47 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                     self.addEvent("Started \(job.name)\(self.recordingClock())\n")
                     await job.run()
                     self.addEvent("Finished \(job.name)\(self.recordingClock())\n")
+                    self.silentSince = nil  // silence during the action doesn't count toward re-running setup
                     self.busy = !self.jobs.isEmpty
                 } else if self.connected {
                     // Only the sensors pollable() picks. Unsupported PIDs are skipped so each doesn't cost a timeout every cycle.
                     var cycle: [String: Double] = [:]  // this cycle's readings, for a recording row
                     let cycleStart = Date()
                     for s in Parser.sensors where self.connected && self.jobs.isEmpty && id == self.loopID && self.pollable(s.pid) {
-                        let raw = try? await self.send("01" + s.pid, timeout: 2)
+                        let raw = try? await self.send(Parser.pollCommand(s.pid, isCAN: self.isCAN, fast: self.fastPolling), timeout: 2)
                         let bytes = raw.flatMap { Parser.pidBytes($0, pid: s.pid) }
                         let v = bytes.flatMap(s.decode)
                         self.values[s.pid] = v  // nil removes the value, so the row shows "—"
                         cycle[s.pid] = v
                         if let v { checkFlag(s, v) }
                     }
-                    self.updateFuel(at: Date())
-                    self.checkAlerts()
-                    self.checkTrim()
-                    self.updateRun(at: Date())
-                    // A cycle with no answer at all (NO DATA, timeouts or misaligned replies) means the adapter may be stuck; setup again.
-                    if cycle.isEmpty {
-                        let since = self.silentSince ?? cycleStart
-                        self.silentSince = since
-                        let silent = Date().timeIntervalSince(since)
-                        if Parser.setupDue(silentFor: silent, sinceSetup: Date().timeIntervalSince(self.lastSetup)) {
-                            self.addEvent("No answers from the car for \(Int(silent)) s: running adapter setup again\n")
-                            self.silentSince = nil
-                            // shortcut: setup sends ATSP0, so a protocol the sweep found is lost; keep it if a sweep-only car needs it.
-                            self.queue("adapter setup") { await self.initAdapter() }
-                        }
+                    // A job queued mid-cycle cuts it short: its partial readings are not a row, and not silence.
+                    // The next pass runs the job, or this loop has been replaced.
+                    if !self.jobs.isEmpty || id != self.loopID {
+                        answered = true
                     } else {
-                        self.silentSince = nil
+                        // Derived readings come only from a whole cycle, so a run or trip sample can't use a stale speed.
+                        self.updateFuel(at: Date())
+                        self.checkAlerts()
+                        self.checkTrim()
+                        self.updateRun(at: Date())
+                        // A cycle with no answer at all (NO DATA, timeouts or misaligned replies) means the adapter may be stuck; setup again.
+                        if cycle.isEmpty {
+                            let since = self.silentSince ?? cycleStart
+                            self.silentSince = since
+                            let silent = Date().timeIntervalSince(since)
+                            if Parser.setupDue(silentFor: silent, sinceSetup: Date().timeIntervalSince(self.lastSetup)) {
+                                self.addEvent("No answers from the car for \(Int(silent)) s: running adapter setup again\n")
+                                self.silentSince = nil
+                                // shortcut: setup sends ATSP0, so a protocol the sweep found is lost; keep it if a sweep-only car needs it.
+                                self.queue("adapter setup") { await self.initAdapter() }
+                            }
+                        } else {
+                            self.silentSince = nil
+                        }
+                        if self.recording { self.record(cycle) }
+                        answered = !cycle.isEmpty
                     }
-                    if self.recording { self.record(cycle) }
-                    answered = !cycle.isEmpty
                 } else if Date().timeIntervalSince(self.lastSetup) >= 15 {
                     // Setup never finished, for example after a silent first reply. Try again, so the link doesn't stay dead until a reconnect.
                     self.addEvent("Adapter setup did not finish: trying again\n")
@@ -699,14 +719,14 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         fullCheckReport = report
     }
 
-    // Tries K-line and CAN protocols in turn. Stops at the first one that answers 0100 and keeps it.
+    // Tries K-line and CAN protocols in turn. Stops at the first one that answers 0100 and keeps it. TP, not SP, so no try is saved to memory.
     @MainActor
     private func sweepProtocols() async {
         report = ["Sweep running…"]
         let protocols = genericLimits ? ["1", "2", "3", "4", "5", "6", "7", "8", "9"] : ["3", "4", "5", "6", "7", "8", "9"]
         for p in protocols {
             guard attached else { break }
-            _ = await ask("ATSP" + p)
+            _ = await ask("ATTP" + p)
             let raw = await ask("0100", timeout: 15)
             if Parser.pidBytes(raw, pid: "00") != nil {
                 isCAN = Parser.isCAN(p)
@@ -830,12 +850,17 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             base += 0x20
         }
         var results: [String] = []
+        var tested = 0
         var outside = 0
         for mid in mids {
             guard attached else { break }
             // 8 s: a CAN response-pending reply can add 5 s to the wait.
             let raw = await ask("06" + mid, timeout: 8)
-            for t in Parser.monitorTests(raw) {
+            let tests = Parser.monitorTests(raw)
+            // Named, so a monitor with no reply never reads as a pass.
+            if tests.isEmpty { results.append("Monitor \(mid): no reply") }
+            for t in tests {
+                tested += 1
                 if !t.passed { outside += 1 }
                 results.append("Monitor \(mid), test \(String(format: "%02X", t.tid)): value \(t.value), limits \(t.min) to \(t.max) (\(t.passed ? "within" : "outside"))")
             }
@@ -843,8 +868,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard attached else { report = ["Monitor tests stopped: link dropped"]; return }
         report = mids.isEmpty
             ? ["The car lists no monitors (mode 06 may not be supported on this car)"]
-            : ["Monitor tests done: \(results.count) results, \(outside) outside limits"] + results
-        addEvent("Monitor tests: \(results.count) results, \(outside) outside limits\n")
+            : ["Monitor tests done: \(tested) results, \(outside) outside limits"] + results
+        addEvent("Monitor tests: \(tested) results, \(outside) outside limits\n")
     }
 
     // Writes an HTML page with the last full check, codes, readiness and freeze frame. It goes to the temporary folder, so it is not kept.

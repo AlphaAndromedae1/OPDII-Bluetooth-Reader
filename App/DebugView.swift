@@ -44,6 +44,12 @@ struct DebugView: View {
                     .font(.footnote)
             }
 
+            Section("Polling") {
+                Toggle("Faster polling on K-line", isOn: $obd.fastPolling)
+                Text("Each sensor request expects one reply, so the adapter moves on when it arrives instead of waiting out its timer. The adapter still waits about 59 ms before each request. Turn it off to compare two recordings. The events log shows the mode at connect.")
+                    .font(.footnote)
+            }
+
             Section("Raw command") {
                 TextField("e.g. ATRV or ATSP3", text: $command)
                     .font(.system(.body, design: .monospaced))
