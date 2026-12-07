@@ -109,6 +109,11 @@ expect(Parser.shouldPoll("03", supported: ["03"], liveDataOpen: false, recording
 // Values kept when the Live data screen closes: only the dashboard ones.
 expect(Parser.keepDashboard(["0C": 1726, "34": 1.0, "05": 84]), ["0C": 1726, "05": 84], "Live data values dropped, dashboard kept")
 
+// Adapter setup again: after 10 s of silence from the car, at most once a minute.
+expect(Parser.setupDue(silentFor: 5, sinceSetup: 300), false, "a short silence does not restart the adapter")
+expect(Parser.setupDue(silentFor: 12, sinceSetup: 30), false, "setup is not repeated within a minute")
+expect(Parser.setupDue(silentFor: 12, sinceSetup: 300), true, "12 s of silence after an old setup runs it again")
+
 // Recording state: rows only while active, timed from the start, kept after stop, reset on restart.
 var rec = Recorder()
 expect(rec.record(["0C": 1.0], now: 1), nil, "no row while not recording")

@@ -115,6 +115,11 @@ enum Parser {
         values.filter { dashboard.contains($0.key) }
     }
 
+    // Run the adapter setup again after 10 s with no answer from the car, but at most once a minute.
+    static func setupDue(silentFor: TimeInterval, sinceSetup: TimeInterval) -> Bool {
+        silentFor >= 10 && sinceSetup >= 60
+    }
+
     // True when a reading is outside its limit (shown red). RSX manual values by default; generic rules of thumb when generic is set.
     // Trims and lambda only count in closed loop, where the ECU steers toward stoichiometry.
     static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool, generic: Bool = false) -> Bool {

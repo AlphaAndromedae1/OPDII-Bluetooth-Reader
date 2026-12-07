@@ -52,6 +52,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
     @Published var events = ""  // state changes, flagged readings and crash reports; kept longer than the command log
     private var flagged: Set<String> = []  // sensors out of range right now, so each crossing is logged once
+    private var silentSince: Date?  // when the car's answers stopped; the poll loop re-runs setup after a while
+    private var lastSetup = Date.distantPast  // when the adapter setup last started
     @Published private var recorder = Recorder()  // each poll cycle adds a CSV row while it is active
     var recording: Bool { recorder.active }
     var rowCount: Int { recorder.rows }
@@ -213,6 +215,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         recorder.stop()  // its rows stay on disk for sharing
         storage.endRecording()
         flagged = []
+        silentSince = nil
         supported = []
         values = [:]
         dtcs = []
@@ -336,6 +339,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     @MainActor
     private func initAdapter() async {
+        lastSetup = Date()
         do {
             for cmd in ["ATZ", "ATE0", "ATL0", "ATH0", "ATSP0"] {
                 _ = try await send(cmd, timeout: 5)
@@ -368,6 +372,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 } else if self.connected {
                     // Only the sensors pollable() picks. Unsupported PIDs are skipped so each doesn't cost a timeout every cycle.
                     var cycle: [String: Double] = [:]  // this cycle's readings, for a recording row
+                    let cycleStart = Date()
                     for s in Parser.sensors where self.connected && self.jobs.isEmpty && self.pollable(s.pid) {
                         let raw = try? await self.send("01" + s.pid, timeout: 2)
                         let bytes = raw.flatMap { Parser.pidBytes($0, pid: s.pid) }
@@ -375,6 +380,20 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                         self.values[s.pid] = v  // nil removes the value, so the row shows "—"
                         cycle[s.pid] = v
                         if let v { checkFlag(s, v) }
+                    }
+                    // A cycle with no answer at all (NO DATA, timeouts or misaligned replies) means the adapter may be stuck; setup again.
+                    if cycle.isEmpty {
+                        let since = self.silentSince ?? cycleStart
+                        self.silentSince = since
+                        let silent = Date().timeIntervalSince(since)
+                        if Parser.setupDue(silentFor: silent, sinceSetup: Date().timeIntervalSince(self.lastSetup)) {
+                            self.addEvent("No answers from the car for \(Int(silent)) s: running adapter setup again\n")
+                            self.silentSince = nil
+                            // shortcut: setup sends ATSP0, so a protocol the sweep found is lost; keep it if a sweep-only car needs it.
+                            self.queue { await self.initAdapter() }
+                        }
+                    } else {
+                        self.silentSince = nil
                     }
                     if self.recording { self.record(cycle) }
                 }
