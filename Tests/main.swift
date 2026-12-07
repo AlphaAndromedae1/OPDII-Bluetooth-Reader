@@ -179,6 +179,14 @@ expect(Parser.segments([0, 1, 2]), [0, 0, 0], "steady rows make one segment")
 expect(Parser.segments([5]), [0], "one row is one segment")
 expect(Parser.segments([]), [], "no rows, no segments")
 
+// VIN from mode 09: CAN frames with headers, then the 17 characters; no reply gives nil.
+expect(Parser.vin("0: 49 02 01 31 48 47 43\r1: 4D 38 32 36 33 33 41\r2: 30 30 34 33 35 32\r>"), "1HGCM82633A004352", "VIN across CAN frames")
+expect(Parser.vin("NO DATA\r>") == nil, true, "no VIN reply")
+
+// Fuel control: 0 is engine off, and the note says so.
+expect(Parser.note("03", 0), "Engine off", "engine off is labelled")
+expect(Parser.sensors.first { $0.pid == "03" }?.decode([0]) ?? -1, 0, "engine off decodes to 0")
+
 // Recordings: rows split at commas, blanks as nil, and long ones thinned evenly.
 let recRows = Parser.recordingRows("time_s,rpm,speed_kmh\n1.00,1726,\n2.50,,60\n")
 expect(recRows.count, 2, "two rows after the header")

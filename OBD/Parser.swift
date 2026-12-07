@@ -87,9 +87,9 @@ enum Parser {
         Sensor(pid: "34", name: "Lambda (air-fuel)", unit: "", decode: { b in
             b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
         }, digits: 3),
-        // 1 = open loop, 2 = closed loop. Bits 0x02 and 0x10 mean closed loop.
+        // 0 = engine off, 1 = open loop, 2 = closed loop. Bits 0x02 and 0x10 mean closed loop.
         Sensor(pid: "03", name: "Fuel control", unit: "", decode: { b in
-            b.first.map { $0 & 0x12 != 0 ? 2 : 1 }
+            b.first.map { $0 == 0 ? 0 : ($0 & 0x12 != 0 ? 2 : 1) }
         }),
     ]
 
@@ -139,7 +139,7 @@ enum Parser {
     // The word shown beside an O2 or fuel-control reading. Lambda 1.0 is stoichiometric; the narrow sensor switches near 0.45 V.
     static func note(_ pid: String, _ v: Double) -> String? {
         switch pid {
-        case "03": return v == 2 ? "Closed loop" : "Open loop"
+        case "03": return v == 0 ? "Engine off" : (v == 2 ? "Closed loop" : "Open loop")
         case "34": return v < 0.97 ? "Rich" : (v > 1.03 ? "Lean" : "Stoich")
         case "15": return v > 0.45 ? "Rich" : "Lean"
         default: return nil
@@ -255,6 +255,18 @@ enum Parser {
     static func voltage(_ raw: String) -> Double? {
         guard let t = lines(raw).first?.first, t.hasSuffix("V") else { return nil }
         return Double(t.dropLast())
+    }
+
+    // VIN from mode 09 PID 02. Each frame's header ("49 02 <n>") is dropped; only letters and digits are kept.
+    static func vin(_ raw: String) -> String? {
+        var bytes: [UInt8] = []
+        for var t in lines(raw) {
+            if let marker = t.first, marker.hasSuffix(":") { t.removeFirst() }  // CAN frame number, such as "1:"
+            if t.count >= 3, t[0] == "49", t[1] == "02" { t.removeFirst(3) }
+            bytes += hexBytes(t)
+        }
+        let chars = bytes.filter { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) }
+        return chars.count >= 17 ? String(decoding: chars.prefix(17), as: UTF8.self) : nil
     }
 
     // Decodes a 4-byte support bitmap from 0100/0120/0140: bit 7 of byte 0 means PID base+1.

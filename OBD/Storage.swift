@@ -59,11 +59,15 @@ final class Storage {
         recordingBytes = header.count
     }
 
-    func appendRecordingRow(_ row: String) {
+    // False when the row did not reach disk: past the cap, or a write failed.
+    @discardableResult
+    func appendRecordingRow(_ row: String) -> Bool {
         let data = Data(row.utf8)
         // shortcut: past the cap, rows stop reaching disk while the in-app row count keeps going; raise the cap or rotate the file if a drive can run longer.
-        guard recordingBytes + data.count <= Storage.recordingCap else { return }
-        if append(data, to: recording, handle: &recordingHandle) != nil { recordingBytes += data.count }
+        guard recordingBytes + data.count <= Storage.recordingCap else { return false }
+        guard append(data, to: recording, handle: &recordingHandle) != nil else { return false }
+        recordingBytes += data.count
+        return true
     }
 
     // Closes the recording file. Its rows stay on disk for sharing.

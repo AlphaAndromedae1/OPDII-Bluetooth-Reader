@@ -69,6 +69,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     var rowCount: Int { recorder.rows }
     private let storage: Storage  // files in Caches that survive a crash: this run's log, the last run's log, the last recording
     var recordingFile: URL? { storage.recordingFile }  // shareable once it has rows, including after a relaunch
+    private var rowsLostLogged = false  // the "rows not saved" event is logged once per recording
     var previousRun: String { storage.previousRun }  // the last run's events and log, from before this launch
     // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
     @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
@@ -141,7 +142,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // Starting again replaces the last recording. Stopping keeps its rows for sharing.
     func toggleRecording() {
         recorder.toggle(now: Date().timeIntervalSinceReferenceDate)
-        if recorder.active { storage.startRecording() } else { storage.endRecording() }
+        if recorder.active { rowsLostLogged = false; storage.startRecording() } else { storage.endRecording() }
         addEvent(recorder.active ? "Recording started\n" : "Recording stopped: \(recorder.rows) rows\n")
         // Without the support list, MAP and lambda are never polled, so their columns stay blank.
         if recorder.active && supported.isEmpty { addEvent("Support list not read: MAP and lambda columns will be blank\n") }
@@ -152,12 +153,15 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         liveDataOpen = false
         let before = values.count
         values = Parser.keepDashboard(values)
-        addEvent("Live data closed: \(before - values.count) readings dropped\n")
+        if before > values.count { addEvent("Live data closed: \(before - values.count) readings dropped\n") }
     }
 
     private func record(_ cycle: [String: Double]) {
         guard let row = recorder.record(cycle, now: Date().timeIntervalSinceReferenceDate) else { return }
-        storage.appendRecordingRow(row)
+        if !storage.appendRecordingRow(row) && !rowsLostLogged {
+            rowsLostLogged = true
+            addEvent("Rows not saved to the CSV: the file is full (8 MB) or a write failed. The count on screen keeps going\n")
+        }
     }
 
     // The debugger log is capped in memory; the session file on disk has its own cap.
@@ -347,8 +351,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @MainActor
     func send(_ cmd: String, timeout: Double) async throws -> String {
         // A command that timed out may still get its reply. Wait for it, so it can't be taken for this command's reply.
+        // Up to 8 s: a late reply usually comes within a few seconds, so the longer wait costs little.
         var waited = 0.0
-        while matcher.owed > 0 && waited < 3 {
+        while matcher.owed > 0 && waited < 8 {
             try? await Task.sleep(nanoseconds: 50_000_000)
             waited += 0.05
         }
@@ -555,7 +560,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         await loadSupported()
         report.append("Supported PIDs: " + (supported.isEmpty ? "unknown (bitmap not read)" : supported.sorted().joined(separator: " ")))
         let vin = await ask("0902", timeout: 8)
-        report.append("VIN: " + Parser.text(vin))
+        report.append("VIN: " + (Parser.vin(vin) ?? Parser.text(vin)))
         for (name, mode) in [("Stored DTCs", "03"), ("Pending DTCs", "07"), ("Permanent DTCs", "0A")] {
             let raw = await ask(mode)
             report.append("\(name): " + Parser.text(raw))
@@ -649,7 +654,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
         let sections: [(heading: String, lines: [String])] = [
             ("Full check", fullCheckReport.isEmpty ? ["Not run yet"] : fullCheckReport),
-            ("Trouble codes", dtcs.isEmpty ? ["None read"] : dtcs),
+            ("Trouble codes", dtcs.isEmpty ? [dtcStatus.isEmpty ? "Not read" : dtcStatus] : dtcs),
             ("Supported PIDs", [supported.isEmpty ? "Not read" : supported.sorted().joined(separator: " ")]),
             ("Readiness", [readiness?.summary ?? (readinessNote.isEmpty ? "Not read" : readinessNote)]),
             ("Freeze frame", freezeFrame.isEmpty ? ["Not read"] : freezeFrame),
