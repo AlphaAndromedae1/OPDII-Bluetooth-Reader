@@ -3,6 +3,7 @@ import CoreBluetooth
 import Foundation
 import MetricKit
 import UIKit
+import UserNotifications
 
 enum OBDError: LocalizedError {
     case notConnected, busy, timeout
@@ -75,6 +76,15 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     var recordingFile: URL? { storage.recordingFile }  // shareable once it has rows, including after a relaunch
     private var rowsLostLogged = false  // the "rows not saved" event is logged once per recording
     var previousRun: String { storage.previousRun }  // the last run's events and log, from before this launch
+    // Alerts for overheating and low charging, as notifications. Off until switched on; asks for permission then.
+    @Published var alertsOn = UserDefaults.standard.bool(forKey: "alerts") {
+        didSet {
+            UserDefaults.standard.set(alertsOn, forKey: "alerts")
+            addEvent("Alerts \(alertsOn ? "on" : "off")\n")
+            if alertsOn { requestAlertPermission() }
+        }
+    }
+    private var lastAlert: [String: Date] = [:]  // when each alert last went out, so one can't repeat every cycle
     // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
     @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
         didSet {
@@ -476,6 +486,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                         if let v { checkFlag(s, v) }
                     }
                     self.updateFuel(at: Date())
+                    self.checkAlerts()
                     // A cycle with no answer at all (NO DATA, timeouts or misaligned replies) means the adapter may be stuck; setup again.
                     if cycle.isEmpty {
                         let since = self.silentSince ?? cycleStart
@@ -521,6 +532,37 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func resetTrip() {
         trip = Parser.Trip()
         lastFuelTick = nil
+    }
+
+    // Coolant past the overheat rule, or charging low with the engine running. Each alert waits 5 minutes before it repeats.
+    private func checkAlerts() {
+        guard alertsOn else { return }
+        if let c = values["05"], Parser.overheating(c, generic: genericLimits) {
+            alert("coolant", "Coolant \(Parser.format(c, digits: 0)) °C: above normal running. Check the cooling system.")
+        }
+        if let volts = values["42"], Parser.chargingLow(volts, rpm: values["0C"] ?? 0) {
+            alert("charging", "Charging low: \(Parser.format(volts, digits: 1)) V with the engine running.")
+        }
+    }
+
+    // Logged every time, so the events show it even when no banner appears (the app in the foreground, or permission off).
+    private func alert(_ key: String, _ text: String) {
+        if let last = lastAlert[key], Date().timeIntervalSince(last) < 300 { return }
+        lastAlert[key] = Date()
+        addEvent("Alert: \(text)\n")
+        let content = UNMutableNotificationContent()
+        content.title = "OBD Scanner"
+        content.body = text
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil))
+    }
+
+    private func requestAlertPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            Task { @MainActor in
+                self.addEvent(granted ? "Notifications allowed\n" : "Notifications not allowed: switch them on in Settings for this app\n")
+            }
+        }
     }
 
     @MainActor

@@ -83,6 +83,12 @@ struct LiveDataView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("Alert me on overheating or low charging", isOn: $obd.alertsOn)
+                Text("A notification when coolant is past 105 °C (110 generic), or the battery is below 13.5 V with the engine running. Each repeats at most every 5 minutes. Notifications may stay quiet while the app is open; the events log always has them.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             Section("Fuel economy") {
                 LabeledContent("Fuel flow", value: flowText)
                 LabeledContent("Now", value: nowText)
