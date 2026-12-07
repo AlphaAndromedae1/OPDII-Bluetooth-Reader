@@ -280,7 +280,7 @@ enum Parser {
         for (i, name) in ["Misfire", "Fuel system", "Components"].enumerated() where b & (1 << i) != 0 {
             monitors.append(Readiness.Monitor(name: name, ready: b & (0x10 << i) == 0))
         }
-        let other = ["Catalyst", "Heated catalyst", "Evaporative system", "Secondary air", "Particulate filter", "O2 sensor", "O2 sensor heater", "EGR / VVT"]
+        let other = ["Catalyst", "Heated catalyst", "Evaporative system", "Secondary air", "A/C refrigerant", "O2 sensor", "O2 sensor heater", "EGR / VVT"]
         for (i, name) in other.enumerated() where c & (1 << i) != 0 {
             monitors.append(Readiness.Monitor(name: name, ready: d & (1 << i) == 0))
         }

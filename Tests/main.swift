@@ -164,6 +164,7 @@ expect(r2.notReady, ["Misfire"], "misfire incomplete, the others done")
 expect(r2.mil, false, "warning light off")
 expect(Parser.readiness([0x00, 0x08, 0x00, 0x00])!.diesel, true, "B3 set means diesel")
 expect(Parser.readiness([0x00, 0x00, 0x00]) == nil, true, "readiness needs four bytes")
+expect(Parser.readiness([0x00, 0x00, 0x10, 0x10])!.notReady, ["A/C refrigerant"], "byte C bit 4 is A/C refrigerant for spark ignition")
 
 // Freeze frame: the code that set it, and each value from frame 0.
 expect(Parser.freezeBytes("42 0C 00 1A F8\r>", pid: "0C") ?? [], [0x1A, 0xF8], "freeze frame RPM bytes")

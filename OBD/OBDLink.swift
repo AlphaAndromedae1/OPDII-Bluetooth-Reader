@@ -45,6 +45,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
+    private var fullCheckReport: [String] = []  // kept for the HTML report; `report` is overwritten by the next Debugger action
     private var writeChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
     private var chars: [CBCharacteristic] = []
@@ -263,7 +264,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         values = [:]
         dtcs = []
         dtcStatus = ""
-        readiness = nil  // these belong to the car just disconnected
+        fullCheckReport = []  // these belong to the car just disconnected
+        readiness = nil
         readinessNote = ""
         freezeFrame = []
         jobs = []
@@ -566,6 +568,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             }
         }
         report[0] = attached ? "Full check done" : "Full check stopped: link dropped"
+        fullCheckReport = report
     }
 
     // Tries K-line and CAN protocols in turn. Stops at the first one that answers 0100 and keeps it.
@@ -636,7 +639,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func makeReport() {
         let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
         let sections: [(heading: String, lines: [String])] = [
-            ("Full check", report.isEmpty ? ["Not run yet"] : report),
+            ("Full check", fullCheckReport.isEmpty ? ["Not run yet"] : fullCheckReport),
             ("Trouble codes", dtcs.isEmpty ? ["None read"] : dtcs),
             ("Supported PIDs", [supported.isEmpty ? "Not read" : supported.sorted().joined(separator: " ")]),
             ("Readiness", [readiness?.summary ?? (readinessNote.isEmpty ? "Not read" : readinessNote)]),
