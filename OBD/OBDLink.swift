@@ -215,7 +215,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         addEvent("\(s.name) \(bad ? "out of range" : "back in range"): \(Parser.format(v, digits: s.digits)) \(s.unit) (\(genericLimits ? "generic" : "RSX") limits)\n")
     }
 
-    // mode "03" stored codes, "07" pending codes, "04" clear codes.
+    // mode "03" stored codes, "07" pending codes. Clearing codes is a write to the car, so the app doesn't do it.
     func request(_ mode: String) {
         dtcStatus = "Working…"
         queue("DTC request \(mode)") { await self.runDTC(mode) }
@@ -626,24 +626,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private func runDTC(_ mode: String) async {
         do {
             let raw = try await send(mode, timeout: 6)
-            if mode == "04" {
-                if Parser.isClearOK(raw) {
-                    dtcs = []
-                    readiness = nil  // clearing resets the monitors and the freeze frame, so the old values are stale
-                    readinessNote = ""
-                    freezeFrame = []
-                    dtcStatus = "Codes cleared"
-                } else {
-                    // Not confirmed: the codes may still be there, so keep them on screen.
-                    dtcStatus = Parser.hint(raw) ?? "Car did not confirm the clear"
-                }
-            } else {
-                let pending = mode == "07"
-                dtcs = Parser.dtcs(raw, isCAN: isCAN, reply: pending ? "47" : "43")
-                let kind = pending ? "pending" : "stored"
-                // No codes and no answer are different: say why when the car gave no reply.
-                dtcStatus = dtcs.isEmpty ? (Parser.hint(raw) ?? "No \(kind) codes") : "\(dtcs.count) \(kind) code(s)"
-            }
+            let pending = mode == "07"
+            dtcs = Parser.dtcs(raw, isCAN: isCAN, reply: pending ? "47" : "43")
+            let kind = pending ? "pending" : "stored"
+            // No codes and no answer are different: say why when the car gave no reply.
+            dtcStatus = dtcs.isEmpty ? (Parser.hint(raw) ?? "No \(kind) codes") : "\(dtcs.count) \(kind) code(s)"
         } catch {
             dtcStatus = "Error: \(error.localizedDescription)"
         }
@@ -835,7 +822,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         var base = 0x00
         while base < 0xE0 {
             let id = String(format: "%02X", base)
-            let raw = await ask("06" + id)
+            let raw = await ask("06" + id, timeout: 8)
             guard let bytes = Parser.idBytes(raw, reply: "46", id: id) else { break }
             let block = Parser.supported(bytes, base: base)
             mids += block
@@ -846,7 +833,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         var outside = 0
         for mid in mids {
             guard attached else { break }
-            let raw = await ask("06" + mid, timeout: 5)
+            // 8 s: a CAN response-pending reply can add 5 s to the wait.
+            let raw = await ask("06" + mid, timeout: 8)
             for t in Parser.monitorTests(raw) {
                 if !t.passed { outside += 1 }
                 results.append("Monitor \(mid), test \(String(format: "%02X", t.tid)): value \(t.value), limits \(t.min) to \(t.max) (\(t.passed ? "within" : "outside"))")

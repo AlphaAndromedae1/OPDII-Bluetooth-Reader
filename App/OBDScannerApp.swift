@@ -13,7 +13,6 @@ struct OBDScannerApp: App {
 
 struct ContentView: View {
     @EnvironmentObject private var obd: OBDLink
-    @State private var confirmClear = false
 
     var body: some View {
         NavigationStack {
@@ -49,7 +48,6 @@ struct ContentView: View {
                     Section("Trouble codes") {
                         Button("Read stored codes") { obd.request("03") }
                         Button("Read pending codes") { obd.request("07") }
-                        Button("Clear codes…", role: .destructive) { confirmClear = true }
                         if !obd.dtcStatus.isEmpty {
                             Text(obd.dtcStatus).foregroundStyle(.secondary)
                         }
@@ -83,10 +81,6 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("OBD Scanner")
-            .confirmationDialog("Clear all codes? This also resets emissions readiness.",
-                                isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Clear codes", role: .destructive) { obd.request("04") }
-            }
         }
     }
 }

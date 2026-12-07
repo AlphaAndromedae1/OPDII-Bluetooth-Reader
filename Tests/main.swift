@@ -51,9 +51,6 @@ expect(Parser.dtcs("47 01 33 00 00\r>", isCAN: false, reply: "47"), ["P0133"], "
 expect(Parser.dtcs("47 01 01 33\r>", isCAN: true, reply: "47"), ["P0133"], "pending CAN reply 47")
 expect(Parser.dtcs("47 01 33 00 00\r>", isCAN: false), [], "mode 03 parse ignores a 47 line")
 
-expect(Parser.isClearOK("44\r>"), true, "clear confirmed")
-expect(Parser.isClearOK("NO DATA\r>"), false, "clear not confirmed")
-
 expect(Parser.isCAN("A6"), true, "auto-detected CAN")
 expect(Parser.isCAN("A5"), false, "auto-detected ISO 9141")
 
@@ -96,6 +93,11 @@ expect(Parser.hint("NO DATA\r>") != nil, true, "NO DATA has a hint")
 expect(Parser.hint("BUS INIT: ...ERROR\r>") != nil, true, "bus init error has a hint")
 expect(Parser.hint("?\r>") != nil, true, "unknown command has a hint")
 expect(Parser.hint("41 0C 1A F8\r>"), nil, "data has no hint")
+expect(Parser.hint("<RX ERROR\r>") != nil, true, "receive error has a hint")
+expect(Parser.hint("BUS ERROR\r>") != nil, true, "bus error has a hint")
+expect(Parser.hint("ACT ALERT\r>") != nil, true, "idle alert has a hint")
+expect(Parser.hint("LV RESET\r>") != nil, true, "voltage reset has a hint")
+expect(Parser.hint("ERR94\r>") != nil, true, "CAN fault has a hint")
 expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).prefix(3).joined(separator: " "), "01 03 04", "bitmap first PIDs")
 expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).contains("0C"), true, "PID 0C supported")
 expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).contains("09"), false, "PID 09 not supported")

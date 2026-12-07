@@ -306,10 +306,6 @@ enum Parser {
         return (6...12).contains(v)
     }
 
-    static func isClearOK(_ raw: String) -> Bool {
-        lines(raw).contains { $0.first == "44" }
-    }
-
     // Two-byte DTC -> code such as P0133. Top bits pick the system, then the four hex digits.
     static func dtcCode(_ a: UInt8, _ b: UInt8) -> String {
         let system = ["P", "C", "B", "U"][Int(a >> 6)]
@@ -387,6 +383,10 @@ enum Parser {
         if u.contains("BUFFER FULL") { return "Buffer full: more data than the adapter can hold" }
         if u.contains("DATA ERROR") { return "Data error: reply corrupted on the bus" }
         if u.contains("LP ALERT") { return "LP ALERT: adapter low on power; battery or wiring voltage too low" }
+        if u.contains("RX ERROR") { return "Receive error: bad CAN frames, usually wrong baud rate or wiring; the bytes shown may be wrong" }
+        if u.contains("BUS ERROR") { return "Bus error: invalid signal on the bus, usually wiring" }
+        if u.contains("ACT ALERT") { return "Adapter activity alert: no car traffic for a while" }
+        if u.contains("LV RESET") || u.contains("ERR94") { return "Adapter blocked CAN searches after a voltage dip or CAN fault. Reconnect to reset it" }
         if u.contains("STOPPED") { return "Stopped: reply interrupted" }
         if lines(raw).contains(where: { $0 == ["?"] }) { return "Adapter does not recognise this command" }
         return nil
