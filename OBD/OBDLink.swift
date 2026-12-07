@@ -47,16 +47,14 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
-    @Published var recording = false  // each poll cycle adds a CSV row while this is on
-    @Published var rowCount = 0
+    @Published private var recorder = Recorder()  // each poll cycle adds a CSV row while it is active
+    var recording: Bool { recorder.active }
+    var rowCount: Int { recorder.rows }
+    var csv: String { recorder.csv }
     // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
     @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
         didSet { UserDefaults.standard.set(genericLimits, forKey: "genericLimits") }
     }
-    var csv = ""  // header plus rows; kept in memory only, freed when a new recording starts or the app quits
-    private var recordStart = Date()
-    static let logPIDs = ["0C", "0D", "0B", "0F", "34"]
-    static let logHeader = "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda"
 
     override init() {
         super.init()
@@ -94,17 +92,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     // Starting again replaces the last recording. Stopping keeps its rows for sharing.
-    func toggleRecording() {
-        if recording { recording = false; return }
-        csv = OBDLink.logHeader + "\n"
-        rowCount = 0
-        recordStart = Date()
-        recording = true
-    }
+    func toggleRecording() { recorder.toggle(now: Date().timeIntervalSinceReferenceDate) }
 
     private func record(_ cycle: [String: Double]) {
-        csv += Parser.csvRow(time: Date().timeIntervalSince(recordStart), values: cycle, pids: OBDLink.logPIDs) + "\n"
-        rowCount += 1
+        recorder.record(cycle, now: Date().timeIntervalSinceReferenceDate)
     }
 
     // The debugger log is capped so a long session doesn't grow it without limit.
@@ -173,7 +164,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         finish(.failure(OBDError.notConnected))
         attached = false
         connected = false
-        recording = false  // a dropped link ends the recording; its rows stay for sharing
+        recorder.stop()  // a dropped link ends the recording; its rows stay for sharing
         supported = []
         values = [:]
         dtcs = []
@@ -343,13 +334,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
     }
 
-    // Which sensors each poll cycle asks for. Support list unknown: dashboard only. Support list known: the car's sensors the dashboard or the open Live data screen needs.
-    // While recording, only the CSV sensors and the dashboard are polled, so the rows stay fast.
+    // Which sensors each poll cycle asks for; the rule itself is Parser.shouldPoll.
     private func pollable(_ pid: String) -> Bool {
-        if supported.isEmpty { return Parser.dashboard.contains(pid) }
-        guard supported.contains(pid) else { return false }
-        if recording { return OBDLink.logPIDs.contains(pid) || Parser.dashboard.contains(pid) }
-        return liveDataOpen || Parser.dashboard.contains(pid)
+        Parser.shouldPoll(pid, supported: supported, liveDataOpen: liveDataOpen, recording: recording)
     }
 
     @MainActor

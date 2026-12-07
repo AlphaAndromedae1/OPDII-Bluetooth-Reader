@@ -96,6 +96,24 @@ enum Parser {
     // The sensors shown on the main screen; the rest are on the Live data screen.
     static let dashboard: Set<String> = ["0C", "0D", "05", "0F", "04", "11", "42"]
 
+    // The recording's columns, and the sensors it needs.
+    static let csvHeader = "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda"
+    static let csvPIDs = ["0C", "0D", "0B", "0F", "34"]
+
+    // Which PIDs a poll cycle asks for. Support list unknown: dashboard only. Known: only what the car reports,
+    // plus the open Live data screen. While recording, only the CSV sensors and the dashboard, so the rows stay fast.
+    static func shouldPoll(_ pid: String, supported: Set<String>, liveDataOpen: Bool, recording: Bool) -> Bool {
+        if supported.isEmpty { return dashboard.contains(pid) }
+        guard supported.contains(pid) else { return false }
+        if recording { return csvPIDs.contains(pid) || dashboard.contains(pid) }
+        return liveDataOpen || dashboard.contains(pid)
+    }
+
+    // Drops readings the main screen does not show, so they cannot look current when the Live data screen reopens.
+    static func keepDashboard(_ values: [String: Double]) -> [String: Double] {
+        values.filter { dashboard.contains($0.key) }
+    }
+
     // True when a reading is outside its limit (shown red). RSX manual values by default; generic rules of thumb when generic is set.
     // Trims and lambda only count in closed loop, where the ECU steers toward stoichiometry.
     static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool, generic: Bool = false) -> Bool {
@@ -240,4 +258,30 @@ enum Parser {
         }
         return out
     }
+}
+
+// The CSV recording: one row per poll cycle while active. Starting again replaces the last recording; stopping keeps its rows for sharing.
+struct Recorder {
+    private(set) var active = false
+    private(set) var rows = 0
+    private(set) var csv = ""
+    private var started: TimeInterval = 0
+
+    mutating func toggle(now: TimeInterval) {
+        if active { active = false; return }
+        csv = Parser.csvHeader + "\n"
+        rows = 0
+        started = now
+        active = true
+    }
+
+    // Adds one row while active. `cycle` holds this poll cycle's readings; a missing sensor leaves its cell blank.
+    mutating func record(_ cycle: [String: Double], now: TimeInterval) {
+        guard active else { return }
+        csv += Parser.csvRow(time: now - started, values: cycle, pids: Parser.csvPIDs) + "\n"
+        rows += 1
+    }
+
+    // A dropped link ends the recording. The rows stay for sharing.
+    mutating func stop() { active = false }
 }

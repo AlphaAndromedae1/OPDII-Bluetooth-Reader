@@ -63,7 +63,7 @@ struct LiveDataView: View {
         // Drop readings the main screen doesn't show, so they can't look current the next time this screen opens.
         .onDisappear {
             obd.liveDataOpen = false
-            obd.values = obd.values.filter { Parser.dashboard.contains($0.key) }
+            obd.values = Parser.keepDashboard(obd.values)
         }
     }
 }

@@ -94,6 +94,38 @@ expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).contains("0C"), true,
 expect(Parser.supported([0xBE, 0x3F, 0xA8, 0x13], base: 0).contains("09"), false, "PID 09 not supported")
 expect(Parser.supported([0x80], base: 0x20), ["21"], "second block offset")
 
+// Poll rule. Unknown support list: dashboard only. Known: only reported PIDs, and recording narrows to the CSV sensors.
+expect(Parser.shouldPoll("34", supported: [], liveDataOpen: true, recording: true), false, "no support list: lambda not polled")
+expect(Parser.shouldPoll("0C", supported: [], liveDataOpen: false, recording: false), true, "no support list: RPM polled")
+expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: false, recording: false), false, "lambda not polled on the main screen")
+expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: true, recording: false), true, "lambda polled on Live data")
+expect(Parser.shouldPoll("06", supported: ["06"], liveDataOpen: true, recording: true), false, "recording skips trims even on Live data")
+expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: false, recording: true), true, "recording polls lambda for the CSV")
+expect(Parser.shouldPoll("0B", supported: ["0C"], liveDataOpen: true, recording: true), false, "unsupported CSV sensor is skipped")
+expect(Parser.shouldPoll("42", supported: ["0C"], liveDataOpen: false, recording: false), false, "unsupported dashboard sensor is skipped")
+
+// Values kept when the Live data screen closes: only the dashboard ones.
+expect(Parser.keepDashboard(["0C": 1726, "34": 1.0, "05": 84]), ["0C": 1726, "05": 84], "Live data values dropped, dashboard kept")
+
+// Recording state: rows only while active, timed from the start, kept after stop, replaced on restart.
+var rec = Recorder()
+rec.record(["0C": 1.0], now: 1)
+expect(rec.rows, 0, "no row while not recording")
+rec.toggle(now: 10)
+expect(rec.active, true, "toggle starts a recording")
+rec.record(["0C": 1726.25], now: 11.5)
+expect(rec.csv, "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda\n1.50,1726.25,,,,\n", "row timed from the start, blanks for missing sensors")
+expect(rec.rows, 1, "one row recorded")
+rec.toggle(now: 12)
+expect(rec.active, false, "toggle stops the recording")
+expect(rec.rows, 1, "stopping keeps the rows")
+rec.record(["0C": 2.0], now: 13)
+expect(rec.rows, 1, "no row after stop")
+rec.toggle(now: 20)
+expect(rec.rows, 0, "a new recording replaces the last one")
+rec.stop()
+expect(rec.active, false, "a dropped link ends the recording")
+
 if failures == 0 {
     print("all checks passed")
 } else {
