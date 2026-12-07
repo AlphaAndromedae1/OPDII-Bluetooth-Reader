@@ -1,6 +1,7 @@
 import Combine
 import CoreBluetooth
 import Foundation
+import MetricKit
 
 enum OBDError: LocalizedError {
     case notConnected, busy, timeout
@@ -47,18 +48,26 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
+    @Published var events = ""  // state changes, flagged readings and crash reports; kept longer than the command log
+    private var flagged: Set<String> = []  // sensors out of range right now, so each crossing is logged once
     @Published private var recorder = Recorder()  // each poll cycle adds a CSV row while it is active
     var recording: Bool { recorder.active }
     var rowCount: Int { recorder.rows }
     var csv: String { recorder.csv }
     // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
     @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
-        didSet { UserDefaults.standard.set(genericLimits, forKey: "genericLimits") }
+        didSet {
+            UserDefaults.standard.set(genericLimits, forKey: "genericLimits")
+            addEvent("Limits set to \(genericLimits ? "generic" : "RSX")\n")
+        }
     }
 
     override init() {
         super.init()
         central = CBCentralManager(delegate: self, queue: nil)
+        MXMetricManager.shared.add(self)  // crash reports from earlier runs arrive in CrashReports.swift
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        addEvent("App \(version) started; \(genericLimits ? "generic" : "RSX") limits\n")
     }
 
     // MARK: UI actions
@@ -92,15 +101,39 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     // Starting again replaces the last recording. Stopping keeps its rows for sharing.
-    func toggleRecording() { recorder.toggle(now: Date().timeIntervalSinceReferenceDate) }
+    func toggleRecording() {
+        recorder.toggle(now: Date().timeIntervalSinceReferenceDate)
+        addEvent(recorder.active ? "Recording started\n" : "Recording stopped: \(recorder.rows) rows\n")
+    }
+
+    // Drops readings the main screen doesn't show, and logs how many went.
+    func closeLiveData() {
+        liveDataOpen = false
+        let before = values.count
+        values = Parser.keepDashboard(values)
+        addEvent("Live data closed: \(before - values.count) readings dropped\n")
+    }
 
     private func record(_ cycle: [String: Double]) {
         recorder.record(cycle, now: Date().timeIntervalSinceReferenceDate)
     }
 
     // The debugger log is capped so a long session doesn't grow it without limit.
-    private func addLog(_ text: String) {
+    func addLog(_ text: String) {
         log = Parser.trimmed(log + text, keep: 300)
+    }
+
+    // Events are kept longer than the command log, so a whole drive's flags and state changes stay checkable.
+    func addEvent(_ text: String) {
+        events = Parser.trimmed(events + text, keep: 1000)
+    }
+
+    // Logs once when a reading crosses its limit, and once when it comes back.
+    private func checkFlag(_ s: Parser.Sensor, _ v: Double) {
+        let bad = Parser.outOfRange(s.pid, v, closedLoop: values["03"] == 2, generic: genericLimits)
+        guard bad != flagged.contains(s.pid) else { return }
+        if bad { flagged.insert(s.pid) } else { flagged.remove(s.pid) }
+        addEvent("\(s.name) \(bad ? "out of range" : "back in range"): \(String(format: "%g", v)) \(s.unit) (\(genericLimits ? "generic" : "RSX") limits)\n")
     }
 
     // mode "03" stored codes, "07" pending codes, "04" clear codes.
@@ -123,7 +156,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     var exportText: String {
         var lines = ["Status: \(status)", "", "Report:"]
         lines += report
-        lines += ["", "Log:", log]
+        lines += ["", "Events:", events, "", "Log:", log]
         return lines.joined(separator: "\n")
     }
 
@@ -164,7 +197,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         finish(.failure(OBDError.notConnected))
         attached = false
         connected = false
-        recorder.stop()  // a dropped link ends the recording; its rows stay for sharing
+        if recording { addEvent("Recording ended by the link: \(rowCount) rows kept\n") }
+        recorder.stop()  // its rows stay for sharing
+        flagged = []
         supported = []
         values = [:]
         dtcs = []
@@ -326,6 +361,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                         let v = bytes.flatMap(s.decode)
                         self.values[s.pid] = v  // nil removes the value, so the row shows "—"
                         cycle[s.pid] = v
+                        if let v { checkFlag(s, v) }
                     }
                     if self.recording { self.record(cycle) }
                 }
