@@ -69,6 +69,11 @@ struct LiveDataView: View {
             Section("Recording") {
                 Button(obd.recording ? "Stop recording" : "Start recording") { obd.toggleRecording() }
                     .disabled(!obd.connected && !obd.recording)
+                Button("Mark a moment") { obd.markMoment() }
+                    .disabled(!obd.recording)
+                Text("A mark draws an orange line on each graph at that moment. Use it when something happens, such as a stumble or a stall.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 Text("One CSV row per poll cycle; a blank cell means no answer that cycle. No rows are written while a Debugger action or adapter setup runs; the events log shows when. While recording, only the CSV sensors and fuel control update here, so the rows stay fast. Each row is saved as it is recorded, so a crash keeps it. The last recording is kept for 7 days or until the next one starts.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

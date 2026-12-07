@@ -101,7 +101,7 @@ enum Parser {
     static let dashboard: Set<String> = ["0C", "0D", "05", "0F", "04", "11", "42"]
 
     // The recording's columns, and the sensors it needs.
-    static let csvHeader = "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda"
+    static let csvHeader = "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda,mark"
     static let csvPIDs = ["0C", "0D", "0B", "0F", "34"]
 
     // Airflow and the car's fuel rate are polled whenever the car reports them, so the trip keeps counting.
@@ -305,8 +305,15 @@ enum Parser {
     }
 
     // One recording row: the time, then each PID's value, blank when the car gave no answer that cycle.
-    static func csvRow(time: Double, values: [String: Double], pids: [String]) -> String {
-        ([String(format: "%.2f", time)] + pids.map { values[$0].map { String(format: "%g", $0) } ?? "" }).joined(separator: ",")
+    // The last cell is the mark: "1" on a row where the moment was marked, blank otherwise.
+    static func csvRow(time: Double, values: [String: Double], pids: [String], mark: Bool = false) -> String {
+        ([String(format: "%.2f", time)] + pids.map { values[$0].map { String(format: "%g", $0) } ?? "" } + [mark ? "1" : ""]).joined(separator: ",")
+    }
+
+    // Times of the marked rows, read from every row before any thinning, so a mark can't be dropped from the graph.
+    static func markTimes(_ rows: [RecordingRow]) -> [Double] {
+        guard let i = csvHeader.components(separatedBy: ",").firstIndex(of: "mark") else { return [] }
+        return rows.filter { $0.values.count >= i && $0.values[i - 1] == 1 }.map { $0.time }
     }
 
     // Rounds to the sensor's decimal places, then drops trailing zeros (86 stays "86"). Used everywhere a reading is shown.
@@ -506,18 +513,30 @@ struct Recorder {
     private(set) var rows = 0
     private var started: TimeInterval = 0
 
+    private var pendingMark = false  // a marked moment, written on the next row
+
     mutating func toggle(now: TimeInterval) {
         if active { active = false; return }
         rows = 0
         started = now
         active = true
+        pendingMark = false
+    }
+
+    // Marks the moment for the next row. False when no recording is running, so there is nothing to mark.
+    mutating func mark() -> Bool {
+        guard active else { return false }
+        pendingMark = true
+        return true
     }
 
     // One CSV row while active, or nil. `cycle` holds this poll cycle's readings; a missing sensor leaves its cell blank.
     mutating func record(_ cycle: [String: Double], now: TimeInterval) -> String? {
         guard active else { return nil }
         rows += 1
-        return Parser.csvRow(time: now - started, values: cycle, pids: Parser.csvPIDs) + "\n"
+        let marked = pendingMark
+        pendingMark = false
+        return Parser.csvRow(time: now - started, values: cycle, pids: Parser.csvPIDs, mark: marked) + "\n"
     }
 
     // A dropped link ends the recording. The rows stay for sharing.

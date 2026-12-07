@@ -152,6 +152,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         if recorder.active && supported.isEmpty { addEvent("Support list not read: MAP and lambda columns will be blank\n") }
     }
 
+    // Marks this moment in the recording. The next CSV row carries the mark, and the events log shows the same clock.
+    func markMoment() {
+        guard recorder.mark() else { return }
+        addEvent("Marked a moment\(recordingClock())\n")
+    }
+
     // Drops readings the main screen doesn't show, and logs how many went.
     func closeLiveData() {
         liveDataOpen = false

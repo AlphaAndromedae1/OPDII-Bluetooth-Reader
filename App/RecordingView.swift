@@ -1,11 +1,13 @@
 import Charts
 import SwiftUI
 
-// Draws every column of the last recording, one chart each over the whole drive. The file is read off the main thread, and long recordings are thinned to 2000 rows.
+// Draws every column of the last recording, one chart each over the whole drive. Marked moments are orange lines on every chart.
+// The file is read off the main thread, and long recordings are thinned to 2000 rows.
 struct RecordingView: View {
     let file: URL
     @State private var rows: [RecordingRow] = []
     @State private var segments: [Int] = []
+    @State private var marks: [Double] = []
     @State private var loaded = false
 
     private struct Point: Identifiable {
@@ -16,6 +18,8 @@ struct RecordingView: View {
     }
 
     private var names: [String] { Parser.csvHeader.components(separatedBy: ",") }
+    // The mark column is drawn as lines on every chart, not as a chart of its own.
+    private var columns: [Int] { names.indices.dropFirst().filter { names[$0] != "mark" } }
 
     // Blank cells are skipped, so the line joins the readings on either side of a gap.
     private func points(_ column: Int) -> [Point] {
@@ -31,12 +35,22 @@ struct RecordingView: View {
             if pts.isEmpty {
                 Text("No values in this column.")
             } else {
-                Chart(pts) { p in
-                    LineMark(x: .value("Time (s)", p.time), y: .value(names[column], p.value), series: .value("Segment", p.segment))
+                Chart {
+                    ForEach(marks, id: \.self) { m in
+                        RuleMark(x: .value("Marked", m)).foregroundStyle(.orange)
+                    }
+                    ForEach(pts) { p in
+                        LineMark(x: .value("Time (s)", p.time), y: .value(names[column], p.value), series: .value("Segment", p.segment))
+                    }
                 }
                 .frame(height: 160)
             }
         }
+    }
+
+    private var footer: String {
+        let note = "\(rows.count) readings drawn. A break in the line is a gap with no rows."
+        return marks.isEmpty ? note : note + " \(marks.count) marked moment(s) in orange."
     }
 
     var body: some View {
@@ -46,11 +60,11 @@ struct RecordingView: View {
             } else if rows.isEmpty {
                 Section { Text("No readings in this recording.") }
             } else {
-                ForEach(1..<names.count, id: \.self) { column in
+                ForEach(columns, id: \.self) { column in
                     Section(names[column]) { chart(column) }
                 }
                 Section {
-                    Text("\(rows.count) readings drawn. A break in the line is a gap with no rows.")
+                    Text(footer)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -58,13 +72,16 @@ struct RecordingView: View {
         }
         .navigationTitle("Recording")
         .task {
-            let (thinned, gaps) = await Task.detached { [file] () -> ([RecordingRow], [Int]) in
+            // Marks are read from every row first, so thinning to 2000 rows can't drop one.
+            let (thinned, gaps, marked) = await Task.detached { [file] () -> ([RecordingRow], [Int], [Double]) in
                 let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-                let thinned = Parser.downsample(Parser.recordingRows(text), to: 2000)
-                return (thinned, Parser.segments(thinned.map { $0.time }))
+                let all = Parser.recordingRows(text)
+                let thinned = Parser.downsample(all, to: 2000)
+                return (thinned, Parser.segments(thinned.map { $0.time }), Parser.markTimes(all))
             }.value
             rows = thinned
             segments = gaps
+            marks = marked
             loaded = true
         }
     }
