@@ -343,10 +343,13 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
     }
 
-    // Which sensors each poll cycle asks for. Support list unknown: dashboard only. Support list known: the car's sensors that the dashboard, the open Live data screen or a recording needs.
+    // Which sensors each poll cycle asks for. Support list unknown: dashboard only. Support list known: the car's sensors the dashboard or the open Live data screen needs.
+    // While recording, only the CSV sensors and the dashboard are polled, so the rows stay fast.
     private func pollable(_ pid: String) -> Bool {
         if supported.isEmpty { return Parser.dashboard.contains(pid) }
-        return supported.contains(pid) && (liveDataOpen || (recording && OBDLink.logPIDs.contains(pid)) || Parser.dashboard.contains(pid))
+        guard supported.contains(pid) else { return false }
+        if recording { return OBDLink.logPIDs.contains(pid) || Parser.dashboard.contains(pid) }
+        return liveDataOpen || Parser.dashboard.contains(pid)
     }
 
     @MainActor

@@ -43,7 +43,7 @@ struct LiveDataView: View {
             Section("Recording") {
                 Button(obd.recording ? "Stop recording" : "Start recording") { obd.toggleRecording() }
                     .disabled(!obd.connected && !obd.recording)
-                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. Go back to the main screen while recording for faster rows. Recordings are not saved to disk.")
+                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. While recording, only the CSV sensors update here, so the rows stay fast. Recordings are not saved to disk.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -60,6 +60,10 @@ struct LiveDataView: View {
         }
         .navigationTitle("Live data")
         .onAppear { obd.liveDataOpen = true }
-        .onDisappear { obd.liveDataOpen = false }
+        // Drop readings the main screen doesn't show, so they can't look current the next time this screen opens.
+        .onDisappear {
+            obd.liveDataOpen = false
+            obd.values = obd.values.filter { Parser.dashboard.contains($0.key) }
+        }
     }
 }
