@@ -127,7 +127,7 @@ enum Parser {
         case "05": return generic ? (v < 70 || v > 110) : (v < 80 || v > 100)   // RSX manual: about 80-100 C warmed up
         case "06": return closedLoop && (generic ? abs(v) > 25 : (v < -30 || v > 50))   // RSX manual: short-term trim 0.7-1.5
         case "07": return closedLoop && (generic ? abs(v) > 25 : (v < -19 || v > 17))   // RSX manual: long-term trim 0.81-1.17
-        case "34": return closedLoop && abs(v - 1) > 0.03     // not in any manual; same for both
+        case "34": return closedLoop && abs(v - 1) > 0.05     // not in any manual; same for both. 0.03 flagged normal closed-loop swing on a drive
         case "15": return v < 0.1 || v > 0.9                  // RSX manual: secondary O2 about 0.1-0.9 V at idle
         default: return false
         }

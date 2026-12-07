@@ -9,6 +9,9 @@ struct SensorRow: View {
         LabeledContent(sensor.name) {
             if !obd.supported.isEmpty && !obd.supported.contains(sensor.pid) {
                 Text("not supported").foregroundStyle(.secondary)
+            } else if obd.recording && !Parser.shouldPoll(sensor.pid, supported: obd.supported, liveDataOpen: true, recording: true) {
+                // Not asked for while recording, so a number here would be old or a bare dash.
+                Text("not read while recording").foregroundStyle(.secondary)
             } else if let v = obd.values[sensor.pid] {
                 let number = sensor.unit.isEmpty
                     ? SensorRow.format(v, digits: sensor.digits)
