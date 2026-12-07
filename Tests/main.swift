@@ -1,5 +1,5 @@
-// Self-check for OBD/Parser.swift. Run with:
-//   swiftc OBD/Parser.swift Tests/main.swift -o selftest && ./selftest
+// Self-check for OBD/Parser.swift and OBD/Storage.swift. Run with:
+//   swiftc OBD/Parser.swift OBD/Storage.swift Tests/main.swift -o selftest && ./selftest
 import Foundation
 
 var failures = 0
@@ -107,24 +107,74 @@ expect(Parser.shouldPoll("42", supported: ["0C"], liveDataOpen: false, recording
 // Values kept when the Live data screen closes: only the dashboard ones.
 expect(Parser.keepDashboard(["0C": 1726, "34": 1.0, "05": 84]), ["0C": 1726, "05": 84], "Live data values dropped, dashboard kept")
 
-// Recording state: rows only while active, timed from the start, kept after stop, replaced on restart.
+// Recording state: rows only while active, timed from the start, kept after stop, reset on restart.
 var rec = Recorder()
-rec.record(["0C": 1.0], now: 1)
-expect(rec.rows, 0, "no row while not recording")
+expect(rec.record(["0C": 1.0], now: 1), nil, "no row while not recording")
 rec.toggle(now: 10)
 expect(rec.active, true, "toggle starts a recording")
-rec.record(["0C": 1726.25], now: 11.5)
-expect(rec.csv, "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda\n1.50,1726.25,,,,\n", "row timed from the start, blanks for missing sensors")
+expect(rec.record(["0C": 1726.25], now: 11.5), "1.50,1726.25,,,,\n", "row timed from the start, blanks for missing sensors")
 expect(rec.rows, 1, "one row recorded")
 rec.toggle(now: 12)
 expect(rec.active, false, "toggle stops the recording")
-expect(rec.rows, 1, "stopping keeps the rows")
-rec.record(["0C": 2.0], now: 13)
-expect(rec.rows, 1, "no row after stop")
+expect(rec.rows, 1, "stopping keeps the row count")
+expect(rec.record(["0C": 2.0], now: 13), nil, "no row after stop")
 rec.toggle(now: 20)
-expect(rec.rows, 0, "a new recording replaces the last one")
+expect(rec.rows, 0, "a new recording starts from zero rows")
 rec.stop()
 expect(rec.active, false, "a dropped link ends the recording")
+
+// Storage: each test gets its own folder. Writes reach disk at once, a relaunch keeps the last run, and the caps and cleanup hold.
+func freshFolder() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)", isDirectory: true)
+}
+func onDisk(_ dir: URL, _ name: String) -> String {
+    (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? ""
+}
+
+let runDir = freshFolder()
+let first = Storage(dir: runDir)
+first.logSession("first line\n")
+expect(onDisk(runDir, "session.log"), "first line\n", "a log line is on disk as soon as it is written")
+// No clean shutdown: `first` is never closed, and the next launch must still find its line as the previous run.
+let second = Storage(dir: runDir)
+expect(second.previousRun, "first line\n", "a relaunch keeps the earlier run")
+expect(onDisk(runDir, "previous.log"), "first line\n", "previous.log holds the earlier run")
+expect(second.recordingFile, nil, "no recording yet")
+_ = FileManager.default.createFile(atPath: runDir.appendingPathComponent("leftover.tmp").path, contents: Data("junk".utf8))
+_ = Storage(dir: runDir)
+expect(FileManager.default.fileExists(atPath: runDir.appendingPathComponent("leftover.tmp").path), false, "leftover files are removed on launch")
+
+let recDir = freshFolder()
+let store = Storage(dir: recDir)
+store.startRecording()
+store.appendRecordingRow("1.00,1726,,,,\n")
+expect(onDisk(recDir, "recording.csv"), Parser.csvHeader + "\n1.00,1726,,,,\n", "a row is on disk as soon as it is written")
+expect(store.recordingFile?.lastPathComponent, "recording.csv", "a recording with rows can be shared")
+// Relaunch while the recording file is still open, as after a crash.
+expect(Storage(dir: recDir).recordingFile?.lastPathComponent, "recording.csv", "after a relaunch the recording can still be shared")
+store.startRecording()
+expect(onDisk(recDir, "recording.csv"), Parser.csvHeader + "\n", "a new recording replaces the last one")
+expect(store.recordingFile, nil, "a recording with no rows is not shared")
+store.endRecording()
+
+let oldDir = freshFolder()
+let old = Storage(dir: oldDir)
+old.startRecording()
+old.appendRecordingRow("1.00,1726,,,,\n")
+old.endRecording()
+try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-8 * 24 * 3600)],
+                                       ofItemAtPath: oldDir.appendingPathComponent("recording.csv").path)
+expect(Storage(dir: oldDir).recordingFile, nil, "a recording older than 7 days is purged on launch")
+
+// Past the cap the oldest half goes, cut at a line start, and later lines still reach disk (the handle reopened).
+let capDir = freshFolder()
+let capped = Storage(dir: capDir)
+let padding = String(repeating: "x", count: 1000)
+for i in 0..<2600 { capped.logSession("line \(i) " + padding + "\n") }
+let kept = onDisk(capDir, "session.log")
+expect(kept.utf8.count <= Storage.sessionCap, true, "the log stays under its cap")
+expect(kept.hasPrefix("line "), true, "trimming cuts at a line start")
+expect(kept.hasSuffix("line 2599 " + padding + "\n"), true, "lines written after a trim still reach disk")
 
 if failures == 0 {
     print("all checks passed")

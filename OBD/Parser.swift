@@ -260,26 +260,24 @@ enum Parser {
     }
 }
 
-// The CSV recording: one row per poll cycle while active. Starting again replaces the last recording; stopping keeps its rows for sharing.
+// The CSV recording: one row per poll cycle while active. Storage writes the rows to disk as they come.
 struct Recorder {
     private(set) var active = false
     private(set) var rows = 0
-    private(set) var csv = ""
     private var started: TimeInterval = 0
 
     mutating func toggle(now: TimeInterval) {
         if active { active = false; return }
-        csv = Parser.csvHeader + "\n"
         rows = 0
         started = now
         active = true
     }
 
-    // Adds one row while active. `cycle` holds this poll cycle's readings; a missing sensor leaves its cell blank.
-    mutating func record(_ cycle: [String: Double], now: TimeInterval) {
-        guard active else { return }
-        csv += Parser.csvRow(time: now - started, values: cycle, pids: Parser.csvPIDs) + "\n"
+    // One CSV row while active, or nil. `cycle` holds this poll cycle's readings; a missing sensor leaves its cell blank.
+    mutating func record(_ cycle: [String: Double], now: TimeInterval) -> String? {
+        guard active else { return nil }
         rows += 1
+        return Parser.csvRow(time: now - started, values: cycle, pids: Parser.csvPIDs) + "\n"
     }
 
     // A dropped link ends the recording. The rows stay for sharing.

@@ -53,7 +53,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published private var recorder = Recorder()  // each poll cycle adds a CSV row while it is active
     var recording: Bool { recorder.active }
     var rowCount: Int { recorder.rows }
-    var csv: String { recorder.csv }
+    private let storage: Storage  // files in Caches that survive a crash: this run's log, the last run's log, the last recording
+    var recordingFile: URL? { storage.recordingFile }  // shareable once it has rows, including after a relaunch
+    var previousRun: String { storage.previousRun }  // the last run's events and log, from before this launch
     // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
     @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
         didSet {
@@ -63,6 +65,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     override init() {
+        storage = Storage(dir: Storage.defaultDirectory)  // moves the last run's log aside before this run writes
         super.init()
         central = CBCentralManager(delegate: self, queue: nil)
         MXMetricManager.shared.add(self)  // crash reports from earlier runs arrive in CrashReports.swift
@@ -103,6 +106,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // Starting again replaces the last recording. Stopping keeps its rows for sharing.
     func toggleRecording() {
         recorder.toggle(now: Date().timeIntervalSinceReferenceDate)
+        if recorder.active { storage.startRecording() } else { storage.endRecording() }
         addEvent(recorder.active ? "Recording started\n" : "Recording stopped: \(recorder.rows) rows\n")
     }
 
@@ -115,17 +119,20 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     private func record(_ cycle: [String: Double]) {
-        recorder.record(cycle, now: Date().timeIntervalSinceReferenceDate)
+        guard let row = recorder.record(cycle, now: Date().timeIntervalSinceReferenceDate) else { return }
+        storage.appendRecordingRow(row)
     }
 
-    // The debugger log is capped so a long session doesn't grow it without limit.
+    // The debugger log is capped in memory; the session file on disk has its own cap.
     func addLog(_ text: String) {
         log = Parser.trimmed(log + text, keep: 300)
+        storage.logSession(text)
     }
 
     // Events are kept longer than the command log, so a whole drive's flags and state changes stay checkable.
     func addEvent(_ text: String) {
         events = Parser.trimmed(events + text, keep: 1000)
+        storage.logSession(text)
     }
 
     // Logs once when a reading crosses its limit, and once when it comes back.
@@ -157,6 +164,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         var lines = ["Status: \(status)", "", "Report:"]
         lines += report
         lines += ["", "Events:", events, "", "Log:", log]
+        if !previousRun.isEmpty { lines += ["", "Previous run (from before this launch):", previousRun] }
         return lines.joined(separator: "\n")
     }
 
@@ -198,7 +206,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         attached = false
         connected = false
         if recording { addEvent("Recording ended by the link: \(rowCount) rows kept\n") }
-        recorder.stop()  // its rows stay for sharing
+        recorder.stop()  // its rows stay on disk for sharing
+        storage.endRecording()
         flagged = []
         supported = []
         values = [:]

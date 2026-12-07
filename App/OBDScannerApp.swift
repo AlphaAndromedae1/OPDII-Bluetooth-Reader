@@ -60,10 +60,10 @@ struct ContentView: View {
                     .disabled(obd.busy)
                 }
 
-                // Shown after a disconnect too, so a drive's recording can still be exported.
-                if obd.rowCount > 0 && !obd.recording {
+                // Shown after a disconnect or a relaunch too, so a drive's recording can still be exported.
+                if let file = obd.recordingFile, !obd.recording {
                     Section("Recording") {
-                        ShareLink("Share last recording (\(obd.rowCount) rows)", item: obd.csv)
+                        ShareLink("Share last recording", item: file)
                     }
                 }
 

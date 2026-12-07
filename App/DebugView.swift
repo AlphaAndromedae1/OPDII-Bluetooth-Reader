@@ -53,6 +53,13 @@ struct DebugView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            Section("Previous run") {
+                Text(obd.previousRun.isEmpty ? "No earlier run kept." : String(obd.previousRun.suffix(3000)))
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             Section("Log") {
                 ShareLink("Share report and log", item: obd.exportText)
                 Text("The export includes your car's VIN.")

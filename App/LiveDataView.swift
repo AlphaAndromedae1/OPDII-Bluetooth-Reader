@@ -43,7 +43,7 @@ struct LiveDataView: View {
             Section("Recording") {
                 Button(obd.recording ? "Stop recording" : "Start recording") { obd.toggleRecording() }
                     .disabled(!obd.connected && !obd.recording)
-                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. While recording, only the CSV sensors update here, so the rows stay fast. Recordings are not saved to disk.")
+                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. While recording, only the CSV sensors update here, so the rows stay fast. Each row is saved as it is recorded, so a crash keeps it. The last recording is kept for 7 days or until the next one starts.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
