@@ -207,6 +207,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func runReadiness() { queue("readiness") { await self.readinessRead() } }
     func runFreezeFrame() { queue("freeze frame") { await self.freezeFrameRead() } }
     func runMonitors() { queue("monitor tests") { await self.monitorRead() } }
+    func runSensorCheck() { queue("sensor check") { await self.sensorCheck() } }
     func sendRaw(_ cmd: String) { queue("command \(cmd)") { await self.rawCommand(cmd) } }
 
     // Actions run in order, one at a time, on the polling loop. A second tap queues behind the first instead of replacing it.
@@ -671,6 +672,31 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         freezeFrame = lines
         addEvent("Freeze frame: " + lines.joined(separator: "; ") + "\n")
+    }
+
+    // One read of each sensor the checks compare, then the checks. Read only; nothing is polled after it.
+    @MainActor
+    private func sensorCheck() async {
+        report = ["Sensor check running…"]
+        var v: [String: Double] = [:]
+        for pid in ["0C", "0B", "33", "0F", "46", "05", "42"] {
+            guard attached else { break }
+            if !supported.isEmpty && !supported.contains(pid) { continue }
+            let raw = await ask("01" + pid, timeout: 2)
+            if let s = Parser.sensors.first(where: { $0.pid == pid }), let bytes = Parser.pidBytes(raw, pid: pid), let x = s.decode(bytes) { v[pid] = x }
+        }
+        guard attached else { report = ["Sensor check stopped: link dropped"]; return }
+        var lines = Parser.sensorChecks(rpm: v["0C"], map: v["0B"], baro: v["33"], iat: v["0F"], ect: v["05"], ambient: v["46"])
+        if let volts = v["42"] {
+            let running = (v["0C"] ?? 0) > 0
+            if Parser.chargingLow(volts, rpm: v["0C"] ?? 0) {
+                lines.append("Charging low: \(Parser.format(volts, digits: 1)) V with the engine running. The manual tests the alternator at 13.5 V.")
+            } else {
+                lines.append("Voltage \(Parser.format(volts, digits: 1)) V, \(running ? "engine running" : "engine off").")
+            }
+        }
+        report = ["Sensor check done"] + lines
+        addEvent("Sensor check: " + lines.joined(separator: "; ") + "\n")
     }
 
     // Mode 06 (CAN cars): each monitor the car lists, and every test against its limits. Read only.

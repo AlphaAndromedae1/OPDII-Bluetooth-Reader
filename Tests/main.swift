@@ -297,6 +297,24 @@ expect(Parser.monitorTests("NO DATA"), [], "NO DATA reads no records")
 expect(Parser.idBytes("46 00 80 00 00 00", reply: "46", id: "00"), [0x80, 0, 0, 0], "monitor bitmap bytes read")
 expect(Parser.pidBytes("41 0C 1A F8", pid: "0C"), [0x1A, 0xF8], "PID bytes still read through the shared helper")
 
+// Sensor checks, engine off. The first line of each check says whether it passed.
+expect(Parser.sensorChecks(rpm: 0, map: 101, baro: 101.3, iat: nil, ect: nil, ambient: nil).first?.hasPrefix("MAP matches"), true, "MAP at barometric pressure passes")
+expect(Parser.sensorChecks(rpm: 0, map: 70, baro: 100, iat: nil, ect: nil, ambient: nil).first?.hasPrefix("MAP is 70 kPa"), true, "MAP 30 kPa low fails")
+expect(Parser.sensorChecks(rpm: 800, map: 35, baro: 100, iat: nil, ect: nil, ambient: nil).first?.hasPrefix("Engine running"), true, "engine running skips the engine-off checks")
+expect(Parser.sensorChecks(rpm: nil, map: 101, baro: 101, iat: nil, ect: nil, ambient: nil).first?.hasPrefix("No engine speed"), true, "no RPM reading skips the checks")
+expect(Parser.sensorChecks(rpm: 0, map: nil, baro: nil, iat: 20, ect: 40, ambient: 20).count, 2, "intake and coolant checks run without MAP")
+// Trims and the charging and overheat rules.
+expect(Parser.trimNote(ltft: 12, rpm: 700, kmh: 0).hasPrefix("Lean at idle"), true, "trim +12 at idle reads lean")
+expect(Parser.trimNote(ltft: -12, rpm: 2500, kmh: 90).hasPrefix("Rich at cruise"), true, "trim -12 at cruise reads rich")
+expect(Parser.trimNote(ltft: 2, rpm: 700, kmh: 0).hasPrefix("Within 10% at idle"), true, "trim 2 at idle is within 10%")
+expect(Parser.trimNote(ltft: 12, rpm: 2000, kmh: 20), "Read at idle or cruise", "no trim sign while between idle and cruise")
+expect(Parser.overheating(104, generic: false), false, "104 C is below the RSX alert")
+expect(Parser.overheating(106, generic: false), true, "106 C is above the RSX alert")
+expect(Parser.overheating(106, generic: true), false, "106 C is below the generic alert")
+expect(Parser.chargingLow(13.2, rpm: 800), true, "13.2 V running is low")
+expect(Parser.chargingLow(13.2, rpm: 0), false, "13.2 V engine off is not a charging fault")
+expect(Parser.chargingLow(14.2, rpm: 800), false, "14.2 V running is fine")
+
 if failures == 0 {
     print("all checks passed")
 } else {

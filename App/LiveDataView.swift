@@ -57,6 +57,12 @@ struct LiveDataView: View {
     private var averageText: String {
         obd.trip.per100km.map { "\(Parser.format($0, digits: 1)) L/100 km" } ?? "—"
     }
+    private var trimText: String {
+        guard let ltft = obd.values["07"] else { return "—" }
+        guard obd.engineWarm, obd.values["03"] == 2 else { return "Wait for a warm, closed-loop engine" }
+        guard let rpm = obd.values["0C"], let kmh = obd.values["0D"] else { return "—" }
+        return Parser.trimNote(ltft: ltft, rpm: rpm, kmh: kmh)
+    }
 
     var body: some View {
         List {
@@ -79,6 +85,12 @@ struct LiveDataView: View {
                 LabeledContent("Average", value: averageText)
                 Button("Reset trip") { obd.resetTrip() }
                 Text("Fuel flow is the car's own rate when it reports one. Otherwise it is estimated from airflow at 14.7:1 and 745 g per litre of petrol, which reads low when the engine runs rich. The trip counts while the app is connected; a gap over 5 s adds nothing.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Fuel trim") {
+                LabeledContent("Long-term trim", value: trimText)
+                Text("Read while this screen is open, with the engine warm and in closed loop. Lean or rich at idle or cruise is the sign to look at.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

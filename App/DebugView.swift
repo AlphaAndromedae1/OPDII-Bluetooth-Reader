@@ -38,6 +38,10 @@ struct DebugView: View {
                     .disabled(!obd.attached || obd.busy)
                 Text("Reads each emissions monitor the car lists and checks its tests against their limits. Read only.")
                     .font(.footnote)
+                Button("Sensor check") { obd.runSensorCheck() }
+                    .disabled(!obd.attached || obd.busy)
+                Text("One read of MAP, barometric, intake, ambient, coolant and battery voltage, compared where they should agree. Ignition on, engine off, for the first checks.")
+                    .font(.footnote)
             }
 
             Section("Raw command") {

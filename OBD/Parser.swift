@@ -150,6 +150,47 @@ enum Parser {
         var per100km: Double? { km >= 0.1 ? litres / km * 100 : nil }
     }
 
+    // Engine-off readings that should agree, one line per check. Key on, engine off: MAP should read barometric pressure
+    // (the manual's key-on MAP is about 101 kPa). Intake and coolant agree only after a long soak, so that check says so.
+    static func sensorChecks(rpm: Double?, map: Double?, baro: Double?, iat: Double?, ect: Double?, ambient: Double?) -> [String] {
+        guard let rpm else { return ["No engine speed reading, so the engine-off checks were skipped."] }
+        guard rpm == 0 else { return ["Engine running, so the engine-off checks were skipped. Ignition on, engine off, runs them."] }
+        var out: [String] = []
+        if let map, let baro {
+            out.append(abs(map - baro) <= 5
+                ? "MAP matches barometric pressure with the engine off (\(format(map, digits: 0)) and \(format(baro, digits: 0)) kPa)."
+                : "MAP is \(format(map, digits: 0)) kPa; barometric pressure is \(format(baro, digits: 0)) kPa. They should match within 5 kPa. Check the MAP sensor and its hose (P0107, P0108).")
+        }
+        if let iat, let ambient {
+            out.append(abs(iat - ambient) <= 5
+                ? "Intake air matches ambient (\(format(iat, digits: 0)) °C)."
+                : "Intake air is \(format(iat, digits: 0)) °C; ambient is \(format(ambient, digits: 0)) °C. These match only after the car has stood for hours. If it has, check the IAT sensor (P0112, P0113).")
+        }
+        if let ect, let iat {
+            out.append(abs(ect - iat) <= 5
+                ? "Coolant matches intake air (\(format(ect, digits: 0)) °C), as it should after a long soak."
+                : "Coolant is \(format(ect, digits: 0)) °C; intake air is \(format(iat, digits: 0)) °C. After a long soak they agree within 5 °C. If the car is cold, check the ECT sensor (P0117, P0118).")
+        }
+        return out
+    }
+
+    // Long-term trim at idle or cruise. Only meaningful on a warm, closed-loop engine; the caller checks that.
+    // shortcut: 10% is a rule of thumb for a fault sign, not the manual's limit (the manual flags at +17 / -19%, see outOfRange).
+    static func trimNote(ltft: Double, rpm: Double, kmh: Double) -> String {
+        let place = kmh < 1 && rpm < 1100 ? "at idle" : (kmh >= 40 ? "at cruise" : "")
+        guard !place.isEmpty else { return "Read at idle or cruise" }
+        let value = format(ltft, digits: 1)
+        if ltft > 10 { return "Lean \(place): long-term trim +\(value) %. The computer is adding fuel (P0171). Check for a vacuum leak" }
+        if ltft < -10 { return "Rich \(place): long-term trim \(value) %. The computer is taking fuel out (P0172). Check the injectors and fuel pressure" }
+        return "Within 10% \(place): long-term trim \(value) %"
+    }
+
+    // Coolant past where the manual's radiator fan switches on (91–95 °C). 105 °C (110 generic) is a rule of thumb for an alert.
+    static func overheating(_ celsius: Double, generic: Bool) -> Bool { celsius > (generic ? 110 : 105) }
+
+    // Charging low with the engine running. The manual tests the alternator at 13.5 V, so below that the battery is not being held up.
+    static func chargingLow(_ volts: Double, rpm: Double) -> Bool { rpm > 0 && volts < 13.5 }
+
     // Run the adapter setup again after 10 s with no answer from the car, but at most once a minute.
     static func setupDue(silentFor: TimeInterval, sinceSetup: TimeInterval) -> Bool {
         silentFor >= 10 && sinceSetup >= 60
