@@ -61,6 +61,14 @@ struct LiveDataView: View {
     private var averageText: String {
         obd.trip.per100km.map { "\(Parser.format($0, digits: 1)) L/100 km" } ?? "—"
     }
+    // Says when the charging alert can't run: it needs the car's module voltage (PID 42), which some cars don't report.
+    private var alertNote: String {
+        let charging = !obd.supported.isEmpty && !obd.supported.contains("42")
+            ? " This car does not report module voltage (PID 42), so the charging alert can't run."
+            : " Charging: below 13.5 V with the engine running."
+        return "Notifications for coolant past 105 °C (110 generic) and for charging, held for 20 s and repeated at most every 5 minutes." + charging + " They may stay quiet while the app is open; the events log always has them."
+    }
+
     private var gearText: String {
         guard let rpm = obd.values["0C"], let kmh = obd.values["0D"] else { return "—" }
         return Parser.rpmPerKmh(rpm: rpm, kmh: kmh).map { Parser.format($0, digits: 1) } ?? "Under 10 km/h"
@@ -120,7 +128,7 @@ struct LiveDataView: View {
             }
             Section {
                 Toggle("Alert me on overheating or low charging", isOn: $obd.alertsOn)
-                Text("A notification when coolant is past 105 °C (110 generic), or the battery is below 13.5 V with the engine running. Each repeats at most every 5 minutes. Notifications may stay quiet while the app is open; the events log always has them.")
+                Text(alertNote)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

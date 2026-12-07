@@ -87,6 +87,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
     private var lastAlert: [String: Date] = [:]  // when each alert last went out, so one can't repeat every cycle
     private var badSince: [String: Date] = [:]  // when each alert condition began, while it holds
+    private var lastTrimVerdict = ""  // the last trim verdict logged, so a change is logged once
     // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
     @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
         didSet {
@@ -294,6 +295,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         fuelMeasured = false
         lastFuelTick = nil
         run = nil  // a run can't carry over a dropped link: its speed samples would have a gap
+        lastTrimVerdict = ""
         dtcs = []
         dtcStatus = ""
         fullCheckReport = []  // these belong to the car just disconnected
@@ -490,6 +492,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                     }
                     self.updateFuel(at: Date())
                     self.checkAlerts()
+                    self.checkTrim()
                     self.updateRun(at: Date())
                     // A cycle with no answer at all (NO DATA, timeouts or misaligned replies) means the adapter may be stuck; setup again.
                     if cycle.isEmpty {
@@ -541,6 +544,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // A run waits for the car to move from a standstill, then times itself from speed readings. Stopping or finishing is logged.
     func startRun() {
         run = Parser.TimedRun()
+        // A run polls only speed and rpm, so every other reading would go stale: drop them until the normal cycle refreshes them.
+        values = values.filter { $0.key == "0C" || $0.key == "0D" }
         addEvent("Timed run armed\(recordingClock())\n")
     }
 
@@ -554,6 +559,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         var r = before
         r.sample(kmh: kmh, t: now.timeIntervalSinceReferenceDate)
         run = r
+        if before.start == nil, r.start != nil { addEvent("Timed run started: moving from a standstill\(recordingClock())\n") }
         if r.done {
             let t100 = Parser.format(r.to100 ?? 0, digits: 1), tq = Parser.format(r.quarter ?? 0, digits: 1)
             let speed = Parser.format(r.quarterKmh ?? 0, digits: 0), every = Parser.format(r.sampleSeconds ?? 0, digits: 2)
@@ -575,6 +581,17 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         if sustained("charging", low, for: 20), let v = volts {
             alert("charging", "Charging low: \(Parser.format(v, digits: 1)) V with the engine running.")
         }
+    }
+
+    // Logs the trim verdict when it changes, so the events show when the computer started adding or taking fuel.
+    // Trims are polled only while Live data is open, so this logs only then.
+    private func checkTrim() {
+        guard engineWarm, values["03"] == 2, let ltft = values["07"], let rpm = values["0C"], let kmh = values["0D"] else { return }
+        let verdict = Parser.trimNote(ltft: ltft, rpm: rpm, kmh: kmh)
+        let category = verdict.components(separatedBy: ":").first ?? verdict  // "Lean at idle", not the changing number after it
+        guard category != lastTrimVerdict, !verdict.hasPrefix("Read at") else { return }
+        lastTrimVerdict = category
+        addEvent("Trim: \(verdict)\n")
     }
 
     // True once `bad` has held without a break for `seconds`. A cycle with no reading counts as not bad.
@@ -775,13 +792,31 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         guard attached else { report = ["Sensor check stopped: link dropped"]; return }
         var lines = Parser.sensorChecks(rpm: v["0C"], map: v["0B"], baro: v["33"], iat: v["0F"], ect: v["05"], ambient: v["46"])
-        if let volts = v["42"] {
+        // A check whose readings are missing says so, so a skipped check never looks like a pass. Engine off only, as the checks are.
+        if v["0C"] == 0 {
+            let checks = [("MAP vs barometric pressure", ["0B", "33"]), ("Intake vs ambient", ["0F", "46"]), ("Coolant vs intake", ["05", "0F"])]
+            for (name, pids) in checks where pids.contains(where: { v[$0] == nil }) {
+                let gone = pids.filter { v[$0] == nil }.map { "PID \($0)" }.joined(separator: " and ")
+                lines.append("\(name): skipped, \(gone) not read (not reported by the car, or no reply)")
+            }
+        }
+        // PID 42 when the car reports it. Otherwise the adapter's own reading (ATRV), which every ELM327 gives.
+        var volts = v["42"]
+        var source = "PID 42"
+        if volts == nil {
+            let raw = await ask("ATRV")
+            volts = Parser.voltage(raw)
+            source = "adapter (ATRV)"
+        }
+        if let volts {
             let state = v["0C"].map { $0 > 0 ? "engine running" : "engine off" } ?? "engine speed unknown"
             if Parser.chargingLow(volts, rpm: v["0C"] ?? 0) {
-                lines.append("Charging low: \(Parser.format(volts, digits: 1)) V with the engine running. The manual tests the alternator at 13.5 V.")
+                lines.append("Charging low: \(Parser.format(volts, digits: 1)) V from \(source), with the engine running. The manual tests the alternator at 13.5 V.")
             } else {
-                lines.append("Voltage \(Parser.format(volts, digits: 1)) V, \(state).")
+                lines.append("Voltage \(Parser.format(volts, digits: 1)) V from \(source), \(state).")
             }
+        } else {
+            lines.append("Battery voltage: not read from PID 42 or the adapter")
         }
         report = ["Sensor check done"] + lines
         addEvent("Sensor check: " + lines.joined(separator: "; ") + "\n")

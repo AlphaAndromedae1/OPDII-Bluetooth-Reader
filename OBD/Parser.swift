@@ -216,28 +216,28 @@ enum Parser {
         var sampleSeconds: Double? { gaps > 0 ? gapSum / Double(gaps) : nil }
 
         mutating func sample(kmh: Double, t: Double) {
-            guard let pt = lastT else {
-                lastT = t; lastKmh = kmh
-                if kmh > 0 { start = t }
-                return
-            }
+            defer { lastT = t; lastKmh = kmh }
+            guard let pt = lastT else { return }  // the first sample has nothing to time from yet
             if start == nil {
-                if kmh > 0 { start = t }
-            } else if let s = start {
-                let dt = t - pt
-                gapSum += dt; gaps += 1
-                let seg = (lastKmh + kmh) / 2 / 3600 * dt  // km covered since the last sample
-                if to100 == nil, lastKmh < 100, kmh >= 100 {
-                    to100 = pt + (100 - lastKmh) / (kmh - lastKmh) * dt - s
-                }
-                if quarter == nil, seg > 0, distance + seg >= 0.4 {
-                    let f = (0.4 - distance) / seg
-                    quarter = pt + f * dt - s
-                    quarterKmh = lastKmh + f * (kmh - lastKmh)
-                }
-                distance += seg
+                guard kmh > 0 else { return }
+                // Timed from the last standstill sample. A car that was already moving when armed is timed from now, and
+                // its segment before this sample adds no distance.
+                start = lastKmh == 0 ? pt : t
+                if lastKmh > 0 { return }
             }
-            lastT = t; lastKmh = kmh
+            guard let s = start else { return }
+            let dt = t - pt
+            gapSum += dt; gaps += 1
+            let seg = (lastKmh + kmh) / 2 / 3600 * dt  // km covered since the last sample
+            if to100 == nil, lastKmh < 100, kmh >= 100 {
+                to100 = pt + (100 - lastKmh) / (kmh - lastKmh) * dt - s
+            }
+            if quarter == nil, seg > 0, distance + seg >= 0.4 {
+                let f = (0.4 - distance) / seg
+                quarter = pt + f * dt - s
+                quarterKmh = lastKmh + f * (kmh - lastKmh)
+            }
+            distance += seg
         }
     }
 
