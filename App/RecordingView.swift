@@ -29,9 +29,17 @@ struct RecordingView: View {
         }
     }
 
-    private func chart(_ column: Int) -> some View {
-        let pts = points(column)
-        return Group {
+    // rpm per km/h from the rpm and speed columns, where speed is 10 km/h or more. Not a gear number; see the Live data screen.
+    private var ratioPoints: [Point] {
+        rows.enumerated().compactMap { i, row in
+            guard row.values.count >= 2, let rpm = row.values[0], let kmh = row.values[1],
+                  let ratio = Parser.rpmPerKmh(rpm: rpm, kmh: kmh) else { return nil }
+            return Point(id: i, time: row.time, value: ratio, segment: segments[i])
+        }
+    }
+
+    private func chart(_ pts: [Point], name: String) -> some View {
+        Group {
             if pts.isEmpty {
                 Text("No values in this column.")
             } else {
@@ -40,7 +48,7 @@ struct RecordingView: View {
                         RuleMark(x: .value("Marked", m)).foregroundStyle(.orange)
                     }
                     ForEach(pts) { p in
-                        LineMark(x: .value("Time (s)", p.time), y: .value(names[column], p.value), series: .value("Segment", p.segment))
+                        LineMark(x: .value("Time (s)", p.time), y: .value(name, p.value), series: .value("Segment", p.segment))
                     }
                 }
                 .frame(height: 160)
@@ -61,8 +69,9 @@ struct RecordingView: View {
                 Section { Text("No readings in this recording.") }
             } else {
                 ForEach(columns, id: \.self) { column in
-                    Section(names[column]) { chart(column) }
+                    Section(names[column]) { chart(points(column), name: names[column]) }
                 }
+                Section("rpm per km/h") { chart(ratioPoints, name: "rpm per km/h") }
                 Section {
                     Text(footer)
                         .font(.footnote)

@@ -32,6 +32,10 @@ struct SensorRow: View {
 // Sensors beyond the dashboard. Once the car's support list is read, only the sensors it reports are listed.
 struct LiveDataView: View {
     @EnvironmentObject private var obd: OBDLink
+    @State private var litres = ""
+    @State private var odometer = ""
+    @State private var fillResult = ""
+    @AppStorage("lastFillKm") private var lastFillKm = 0.0  // the odometer at the last fill-up saved; 0 until one is saved
 
     private var rows: [Parser.Sensor] {
         Parser.sensors.filter { obd.supported.isEmpty ? Parser.dashboard.contains($0.pid) : obd.supported.contains($0.pid) }
@@ -56,6 +60,37 @@ struct LiveDataView: View {
     }
     private var averageText: String {
         obd.trip.per100km.map { "\(Parser.format($0, digits: 1)) L/100 km" } ?? "—"
+    }
+    private var gearText: String {
+        guard let rpm = obd.values["0C"], let kmh = obd.values["0D"] else { return "—" }
+        return Parser.rpmPerKmh(rpm: rpm, kmh: kmh).map { Parser.format($0, digits: 1) } ?? "Moving above 10 km/h"
+    }
+    private var runText: (String, String) {
+        guard let r = obd.run else { return ("", "") }
+        let to100 = r.to100.map { "\(Parser.format($0, digits: 1)) s" } ?? "—"
+        let quarter = r.quarter.map { "\(Parser.format($0, digits: 1)) s at \(Parser.format(r.quarterKmh ?? 0, digits: 0)) km/h" } ?? "—"
+        return (to100, quarter)
+    }
+    // Saves the fill-up and works out the litres per 100 km since the last one saved. Logged with the figure.
+    private func saveFillUp() {
+        guard let l = Double(litres.replacingOccurrences(of: ",", with: ".")), l > 0,
+              let km = Double(odometer.replacingOccurrences(of: ",", with: ".")), km > 0 else {
+            fillResult = "Enter the litres added and the odometer reading."
+            return
+        }
+        guard lastFillKm > 0 else {
+            lastFillKm = km
+            fillResult = "Saved. The next fill-up gives the figure."
+            return
+        }
+        guard km > lastFillKm else {
+            fillResult = "The odometer must be above the last fill-up (\(Parser.format(lastFillKm, digits: 0)) km)."
+            return
+        }
+        guard let per = Parser.fillUpPer100km(litres: l, km: km - lastFillKm) else { return }
+        fillResult = "Last interval: \(Parser.format(per, digits: 1)) L/100 km over \(Parser.format(km - lastFillKm, digits: 0)) km"
+        obd.addEvent("Fill-up: \(fillResult); \(Parser.format(l, digits: 2)) L at \(Parser.format(km, digits: 0)) km\n")
+        lastFillKm = km
     }
     private var trimText: String {
         guard let ltft = obd.values["07"] else { return "—" }
@@ -102,6 +137,42 @@ struct LiveDataView: View {
             Section("Fuel trim") {
                 LabeledContent("Long-term trim", value: trimText)
                 Text("Read while this screen is open, with the engine warm and in closed loop. Lean or rich at idle or cruise is the sign to look at.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Timed run") {
+                if let r = obd.run, !r.done {
+                    LabeledContent("Status", value: r.start == nil ? "Waiting for the car to move" : "Running")
+                    Button("Stop run") { obd.stopRun() }
+                } else {
+                    Button("Start run from a standstill") { obd.startRun() }
+                        .disabled(!obd.connected)
+                }
+                if obd.run != nil {
+                    LabeledContent("0–100 km/h", value: runText.0)
+                    LabeledContent("400 m", value: runText.1)
+                    if let s = obd.run?.sampleSeconds {
+                        LabeledContent("Speed read every", value: "\(Parser.format(s, digits: 2)) s")
+                    }
+                }
+                Text("Times come from speed readings and are interpolated between them, so they are only as fine as that interval. Stop the car, start the run, then go. Only speed and rpm are read during a run.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Gear ratio") {
+                LabeledContent("rpm per km/h", value: gearText)
+                Text("Not a gear number. The ratio holds in one gear and changes between gears. A ratio that climbs at steady throttle can mean slip, so compare it with a drive you know is healthy.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Fill-up") {
+                TextField("Litres added", text: $litres)
+                    .keyboardType(.decimalPad)
+                TextField("Odometer (km)", text: $odometer)
+                    .keyboardType(.decimalPad)
+                Button("Save fill-up") { saveFillUp() }
+                if !fillResult.isEmpty { Text(fillResult) }
+                Text("Enter the litres added at a full tank and the odometer then. The figure covers the distance since the last fill-up saved here. The trip average above only covers time the app was connected, so the two match only if you drove connected the whole time.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

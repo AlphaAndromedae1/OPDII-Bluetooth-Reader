@@ -61,6 +61,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published private(set) var fuelMeasured = false  // true when the car reports its own rate
     @Published private(set) var trip = Parser.Trip()  // fuel and distance since the last reset; kept across reconnects
     private var lastFuelTick: Date?  // when the trip last counted; nil after a gap, so the gap adds nothing
+    @Published private(set) var run: Parser.TimedRun?  // a timed run armed or in progress, or the last one finished; nil when none
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
@@ -291,6 +292,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         fuelLph = nil
         fuelMeasured = false
         lastFuelTick = nil
+        run = nil  // a run can't carry over a dropped link: its speed samples would have a gap
         dtcs = []
         dtcStatus = ""
         fullCheckReport = []  // these belong to the car just disconnected
@@ -487,6 +489,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                     }
                     self.updateFuel(at: Date())
                     self.checkAlerts()
+                    self.updateRun(at: Date())
                     // A cycle with no answer at all (NO DATA, timeouts or misaligned replies) means the adapter may be stuck; setup again.
                     if cycle.isEmpty {
                         let since = self.silentSince ?? cycleStart
@@ -516,7 +519,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     // Which sensors each poll cycle asks for; the rule itself is Parser.shouldPoll.
     private func pollable(_ pid: String) -> Bool {
-        Parser.shouldPoll(pid, supported: supported, liveDataOpen: liveDataOpen, recording: recording)
+        Parser.shouldPoll(pid, supported: supported, liveDataOpen: liveDataOpen, recording: recording, timing: run.map { !$0.done } ?? false)
     }
 
     // Fuel flow for this cycle, and the trip total. The trip counts only when speed and a flow reading both came in.
@@ -532,6 +535,29 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func resetTrip() {
         trip = Parser.Trip()
         lastFuelTick = nil
+    }
+
+    // A run waits for the car to move from a standstill, then times itself from speed readings. Stopping or finishing is logged.
+    func startRun() {
+        run = Parser.TimedRun()
+        addEvent("Timed run armed\(recordingClock())\n")
+    }
+
+    func stopRun() {
+        run = nil
+        addEvent("Timed run stopped\n")
+    }
+
+    private func updateRun(at now: Date) {
+        guard let kmh = values["0D"], let before = run, !before.done else { return }
+        var r = before
+        r.sample(kmh: kmh, t: now.timeIntervalSinceReferenceDate)
+        run = r
+        if r.done {
+            let t100 = Parser.format(r.to100 ?? 0, digits: 1), tq = Parser.format(r.quarter ?? 0, digits: 1)
+            let speed = Parser.format(r.quarterKmh ?? 0, digits: 0), every = Parser.format(r.sampleSeconds ?? 0, digits: 2)
+            addEvent("Timed run done: 0-100 km/h in \(t100) s; 400 m in \(tq) s at \(speed) km/h. Speed read about every \(every) s\n")
+        }
     }
 
     // Coolant past the overheat rule, or charging low with the engine running. Each alert waits 5 minutes before it repeats.

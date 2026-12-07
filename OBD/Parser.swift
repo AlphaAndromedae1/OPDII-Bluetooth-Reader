@@ -110,7 +110,8 @@ enum Parser {
     // Which PIDs a poll cycle asks for. Support list unknown: dashboard only. Known: only what the car reports,
     // plus the open Live data screen and the fuel PIDs. While recording, only the CSV sensors, the dashboard, fuel control and the fuel PIDs, so the rows stay fast.
     // Fuel control is there because lambda's closed-loop limit needs it.
-    static func shouldPoll(_ pid: String, supported: Set<String>, liveDataOpen: Bool, recording: Bool) -> Bool {
+    static func shouldPoll(_ pid: String, supported: Set<String>, liveDataOpen: Bool, recording: Bool, timing: Bool = false) -> Bool {
+        if timing { return pid == "0C" || pid == "0D" }  // a timed run needs only speed and rpm, so each cycle is quick
         if supported.isEmpty { return dashboard.contains(pid) }
         guard supported.contains(pid) else { return false }
         if recording { return csvPIDs.contains(pid) || dashboard.contains(pid) || pid == "03" || fuelPIDs.contains(pid) }
@@ -190,6 +191,54 @@ enum Parser {
 
     // Charging low with the engine running. The manual tests the alternator at 13.5 V, so below that the battery is not being held up.
     static func chargingLow(_ volts: Double, rpm: Double) -> Bool { rpm > 0 && volts < 13.5 }
+
+    // Engine speed per road speed. Not a gear number: it holds in one gear and changes between gears. Nil below 10 km/h, where it means nothing.
+    static func rpmPerKmh(rpm: Double, kmh: Double) -> Double? { kmh >= 10 ? rpm / kmh : nil }
+
+    // Litres per 100 km for a fill-up: the fuel added covers the distance since the last fill-up.
+    static func fillUpPer100km(litres: Double, km: Double) -> Double? { km > 0 ? litres / km * 100 : nil }
+
+    // A run from a standstill: the time to 100 km/h and to 400 m (quarter mile). Each time is interpolated between the two speed
+    // samples either side of the threshold, so it is only as fine as the sampling; `sampleSeconds` says how often speed was read.
+    struct TimedRun {
+        private(set) var start: Double?         // when speed first went above zero
+        private(set) var distance = 0.0         // km since the start
+        private(set) var to100: Double?         // seconds from the start to 100 km/h
+        private(set) var quarter: Double?       // seconds from the start to 400 m
+        private(set) var quarterKmh: Double?    // speed when 400 m was reached
+        private(set) var gapSum = 0.0           // seconds between speed samples, summed
+        private(set) var gaps = 0
+        private var lastT: Double?
+        private var lastKmh = 0.0
+
+        var done: Bool { to100 != nil && quarter != nil }
+        var sampleSeconds: Double? { gaps > 0 ? gapSum / Double(gaps) : nil }
+
+        mutating func sample(kmh: Double, t: Double) {
+            guard let pt = lastT else {
+                lastT = t; lastKmh = kmh
+                if kmh > 0 { start = t }
+                return
+            }
+            if start == nil {
+                if kmh > 0 { start = t }
+            } else if let s = start {
+                let dt = t - pt
+                gapSum += dt; gaps += 1
+                let seg = (lastKmh + kmh) / 2 / 3600 * dt  // km covered since the last sample
+                if to100 == nil, lastKmh < 100, kmh >= 100 {
+                    to100 = pt + (100 - lastKmh) / (kmh - lastKmh) * dt - s
+                }
+                if quarter == nil, seg > 0, distance + seg >= 0.4 {
+                    let f = (0.4 - distance) / seg
+                    quarter = pt + f * dt - s
+                    quarterKmh = lastKmh + f * (kmh - lastKmh)
+                }
+                distance += seg
+            }
+            lastT = t; lastKmh = kmh
+        }
+    }
 
     // Run the adapter setup again after 10 s with no answer from the car, but at most once a minute.
     static func setupDue(silentFor: TimeInterval, sinceSetup: TimeInterval) -> Bool {

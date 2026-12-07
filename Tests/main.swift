@@ -141,6 +141,27 @@ rec.stop()
 expect(rec.mark(), false, "no mark once the recording has stopped")
 let marked = Parser.recordingRows("time_s,rpm,speed_kmh,map_kpa,iat_c,lambda,mark\n1.00,800,,,,,\n2.00,810,,,,,1\n")
 expect(Parser.markTimes(marked), [2.0], "the marked row's time is found")
+
+// Gear ratio, fill-up figure, and the timed run.
+expect(Parser.rpmPerKmh(rpm: 2000, kmh: 50), 40.0, "2000 rpm at 50 km/h is 40 rpm per km/h")
+expect(Parser.rpmPerKmh(rpm: 800, kmh: 5) == nil, true, "no ratio below 10 km/h")
+expect(Parser.fillUpPer100km(litres: 40, km: 500), 8.0, "40 L over 500 km is 8.0 L/100 km")
+expect(Parser.fillUpPer100km(litres: 40, km: 0) == nil, true, "no figure without distance")
+var run = Parser.TimedRun()
+run.sample(kmh: 0, t: 0)
+run.sample(kmh: 0, t: 1)
+run.sample(kmh: 20, t: 2)
+run.sample(kmh: 60, t: 3)
+run.sample(kmh: 100, t: 4)
+expect(run.to100, 2.0, "0-100 km/h is 2 s from the first move, crossing between samples")
+var quarter = Parser.TimedRun()
+quarter.sample(kmh: 0, t: 0)
+for t in 1...16 { quarter.sample(kmh: 100, t: Double(t)) }
+expect(quarter.quarter.map { ($0 * 10).rounded() }, 144.0, "400 m at a steady 100 km/h is 14.4 s")
+expect(quarter.quarterKmh.map { $0.rounded() }, 100.0, "speed at 400 m is 100 km/h")
+expect(quarter.sampleSeconds, 1.0, "speed sampled once a second")
+expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: true, recording: false, timing: true), false, "a timed run polls only speed and rpm")
+expect(Parser.shouldPoll("0D", supported: ["0D"], liveDataOpen: false, recording: false, timing: true), true, "speed is still polled during a timed run")
 expect(rec.active, false, "a dropped link ends the recording")
 
 // Reply matching: a reply that comes after its command timed out belongs to that command.
