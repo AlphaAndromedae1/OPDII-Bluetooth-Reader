@@ -83,6 +83,10 @@ enum Parser {
         Sensor(pid: "5C", name: "Engine oil temp", unit: "°C", decode: { b in
             b.first.map { Double($0) - 40 }
         }),
+        // The car's own fuel rate, litres an hour, when it reports one.
+        Sensor(pid: "5E", name: "Engine fuel rate", unit: "L/h", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 20 : nil
+        }, digits: 2),
         // Oxygen sensor 1, wide range: first two bytes are lambda (1.0 = stoichiometric). Formula as in the PID reference; not yet checked on a real car.
         Sensor(pid: "34", name: "Lambda (air-fuel)", unit: "", decode: { b in
             b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
@@ -100,19 +104,50 @@ enum Parser {
     static let csvHeader = "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda"
     static let csvPIDs = ["0C", "0D", "0B", "0F", "34"]
 
+    // Airflow and the car's fuel rate are polled whenever the car reports them, so the trip keeps counting.
+    static let fuelPIDs: Set<String> = ["10", "5E"]
+
     // Which PIDs a poll cycle asks for. Support list unknown: dashboard only. Known: only what the car reports,
-    // plus the open Live data screen. While recording, only the CSV sensors, the dashboard and fuel control, so the rows stay fast.
+    // plus the open Live data screen and the fuel PIDs. While recording, only the CSV sensors, the dashboard, fuel control and the fuel PIDs, so the rows stay fast.
     // Fuel control is there because lambda's closed-loop limit needs it.
     static func shouldPoll(_ pid: String, supported: Set<String>, liveDataOpen: Bool, recording: Bool) -> Bool {
         if supported.isEmpty { return dashboard.contains(pid) }
         guard supported.contains(pid) else { return false }
-        if recording { return csvPIDs.contains(pid) || dashboard.contains(pid) || pid == "03" }
-        return liveDataOpen || dashboard.contains(pid)
+        if recording { return csvPIDs.contains(pid) || dashboard.contains(pid) || pid == "03" || fuelPIDs.contains(pid) }
+        return liveDataOpen || dashboard.contains(pid) || fuelPIDs.contains(pid)
     }
 
-    // Drops readings the main screen does not show, so they cannot look current when the Live data screen reopens.
+    // Keeps the main screen's readings and the fuel ones, which are polled all the time. Others are dropped, so they cannot look current when the Live data screen reopens.
     static func keepDashboard(_ values: [String: Double]) -> [String: Double] {
-        values.filter { dashboard.contains($0.key) }
+        values.filter { dashboard.contains($0.key) || fuelPIDs.contains($0.key) }
+    }
+
+    // Fuel flow in litres an hour: the car's own rate when it reports one, else airflow at 14.7:1 (stoichiometric) and 745 g per litre of petrol.
+    // shortcut: the airflow estimate reads low when the engine runs rich; lambda could correct it, if the estimate proves too far out.
+    static func fuelFlow(rate: Double?, airflow: Double?) -> (lph: Double, measured: Bool)? {
+        if let rate { return (rate, true) }
+        if let maf = airflow { return (maf * 3600 / (14.7 * 745), false) }
+        return nil
+    }
+
+    // Litres per 100 km at this speed. Nil while stopped or nearly so: a per-km figure means nothing there.
+    static func litresPer100km(lph: Double, kmh: Double) -> Double? {
+        kmh >= 5 ? lph / kmh * 100 : nil
+    }
+
+    // Fuel and distance since the last reset. A gap over 5 s adds nothing, so one missed cycle can't count a long stretch at the last rate.
+    struct Trip: Equatable {
+        var litres = 0.0
+        var km = 0.0
+
+        mutating func add(lph: Double, kmh: Double, seconds: Double) {
+            guard seconds > 0, seconds <= 5 else { return }
+            litres += lph * seconds / 3600
+            km += kmh * seconds / 3600
+        }
+
+        // Nil until 100 m, so a short first move doesn't show a wild average.
+        var per100km: Double? { km >= 0.1 ? litres / km * 100 : nil }
     }
 
     // Run the adapter setup again after 10 s with no answer from the car, but at most once a minute.

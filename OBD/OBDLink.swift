@@ -56,6 +56,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var matcher = ReplyMatcher()  // timed-out commands whose replies may still come
     private var loopID = 0  // each start of the poll loop takes a new number; an older loop stops
     @Published private(set) var engineWarm = false  // coolant has reached 80 °C this connection; cold-engine limits wait until then
+    @Published private(set) var fuelLph: Double?  // fuel flow now, litres an hour: the car's own rate, or estimated from airflow
+    @Published private(set) var fuelMeasured = false  // true when the car reports its own rate
+    @Published private(set) var trip = Parser.Trip()  // fuel and distance since the last reset; kept across reconnects
+    private var lastFuelTick: Date?  // when the trip last counted; nil after a gap, so the gap adds nothing
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
@@ -266,6 +270,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         engineWarm = false
         supported = []
         values = [:]
+        fuelLph = nil
+        fuelMeasured = false
+        lastFuelTick = nil
         dtcs = []
         dtcStatus = ""
         fullCheckReport = []  // these belong to the car just disconnected
@@ -460,6 +467,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                         cycle[s.pid] = v
                         if let v { checkFlag(s, v) }
                     }
+                    self.updateFuel(at: Date())
                     // A cycle with no answer at all (NO DATA, timeouts or misaligned replies) means the adapter may be stuck; setup again.
                     if cycle.isEmpty {
                         let since = self.silentSince ?? cycleStart
@@ -490,6 +498,21 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // Which sensors each poll cycle asks for; the rule itself is Parser.shouldPoll.
     private func pollable(_ pid: String) -> Bool {
         Parser.shouldPoll(pid, supported: supported, liveDataOpen: liveDataOpen, recording: recording)
+    }
+
+    // Fuel flow for this cycle, and the trip total. The trip counts only when speed and a flow reading both came in.
+    private func updateFuel(at now: Date) {
+        let flow = Parser.fuelFlow(rate: values["5E"], airflow: values["10"])
+        fuelLph = flow?.lph
+        fuelMeasured = flow?.measured ?? false
+        guard let f = flow, let kmh = values["0D"] else { lastFuelTick = nil; return }
+        if let last = lastFuelTick { trip.add(lph: f.lph, kmh: kmh, seconds: now.timeIntervalSince(last)) }
+        lastFuelTick = now
+    }
+
+    func resetTrip() {
+        trip = Parser.Trip()
+        lastFuelTick = nil
     }
 
     @MainActor

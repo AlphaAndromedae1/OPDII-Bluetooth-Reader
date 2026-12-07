@@ -260,6 +260,28 @@ expect(kept.utf8.count <= Storage.sessionCap, true, "the log stays under its cap
 expect(kept.hasPrefix("line "), true, "trimming cuts at a line start")
 expect(kept.hasSuffix("line 2599 " + padding + "\n"), true, "lines written after a trim still reach disk")
 
+// Fuel economy. The car's rate wins; the airflow estimate is 3600 / (14.7 × 745) litres an hour per g/s.
+expect(decode("5E", [0x00, 0xC8]), 10.0, "fuel rate 200 / 20 = 10 L/h")
+expect(Parser.fuelFlow(rate: 10, airflow: 5)?.measured, true, "car's rate used when reported")
+expect(Parser.fuelFlow(rate: nil, airflow: nil) == nil, true, "no flow without a reading")
+let estimate = Parser.fuelFlow(rate: nil, airflow: 10)
+expect(estimate?.measured, false, "airflow estimate is marked as estimated")
+expect(Int(((estimate?.lph ?? 0) * 1000).rounded()), 3287, "10 g/s airflow is about 3.287 L/h")
+expect(Parser.litresPer100km(lph: 6.6, kmh: 100).map { ($0 * 10).rounded() }, 66.0, "6.6 L/h at 100 km/h is 6.6 L/100 km")
+expect(Parser.litresPer100km(lph: 1, kmh: 0) == nil, true, "no per-km figure while stopped")
+expect(Parser.shouldPoll("10", supported: ["10"], liveDataOpen: false, recording: false), true, "airflow polled on the main screen for the trip")
+expect(Parser.shouldPoll("5E", supported: ["5E"], liveDataOpen: false, recording: true), true, "fuel rate polled while recording")
+expect(Parser.keepDashboard(["10": 5.0, "34": 1.0]), ["10": 5.0], "fuel reading kept when Live data closes")
+var trip = Parser.Trip()
+trip.add(lph: 3600, kmh: 60, seconds: 2)
+expect(trip.litres, 2.0, "2 s at 3600 L/h is 2 L")
+trip.add(lph: 3600, kmh: 60, seconds: 6)
+expect(trip.litres, 2.0, "a 6 s gap adds nothing")
+expect(trip.per100km == nil, true, "no trip average under 100 m")
+var steady = Parser.Trip()
+for _ in 0..<100 { steady.add(lph: 6, kmh: 100, seconds: 5) }
+expect(steady.per100km.map { ($0 * 10).rounded() }, 60.0, "steady 6 L/h at 100 km/h averages 6.0 L/100 km")
+
 if failures == 0 {
     print("all checks passed")
 } else {

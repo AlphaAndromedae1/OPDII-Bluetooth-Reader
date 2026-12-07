@@ -37,6 +37,27 @@ struct LiveDataView: View {
         Parser.sensors.filter { obd.supported.isEmpty ? Parser.dashboard.contains($0.pid) : obd.supported.contains($0.pid) }
     }
 
+    // The fuel figures. The rules are in Parser: fuelFlow, litresPer100km and Trip.
+    private var noFuelText: String {
+        // Until the support list is read, nothing is polled yet, so a dash.
+        !obd.supported.isEmpty && obd.supported.isDisjoint(with: Parser.fuelPIDs) ? "Not reported by this car" : "—"
+    }
+    private var flowText: String {
+        guard let lph = obd.fuelLph else { return noFuelText }
+        return "\(Parser.format(lph, digits: 2)) L/h" + (obd.fuelMeasured ? "" : " (estimated from airflow)")
+    }
+    private var nowText: String {
+        guard let lph = obd.fuelLph else { return noFuelText }
+        guard let kmh = obd.values["0D"] else { return "—" }
+        return Parser.litresPer100km(lph: lph, kmh: kmh).map { "\(Parser.format($0, digits: 1)) L/100 km" } ?? "Stopped"
+    }
+    private var tripText: String {
+        "\(Parser.format(obd.trip.litres, digits: 2)) L over \(Parser.format(obd.trip.km, digits: 1)) km"
+    }
+    private var averageText: String {
+        obd.trip.per100km.map { "\(Parser.format($0, digits: 1)) L/100 km" } ?? "—"
+    }
+
     var body: some View {
         List {
             Section("Recording") {
@@ -48,6 +69,16 @@ struct LiveDataView: View {
             }
             Section {
                 Text("Refreshes while connected and this screen is open. Lists the sensors the car reports; until its list is read, only the dashboard sensors are shown.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Fuel economy") {
+                LabeledContent("Fuel flow", value: flowText)
+                LabeledContent("Now", value: nowText)
+                LabeledContent("Trip", value: tripText)
+                LabeledContent("Average", value: averageText)
+                Button("Reset trip") { obd.resetTrip() }
+                Text("Fuel flow is the car's own rate when it reports one. Otherwise it is estimated from airflow at 14.7:1 and 745 g per litre of petrol, which reads low when the engine runs rich. The trip counts while the app is connected; a gap over 5 s adds nothing.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
