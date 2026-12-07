@@ -492,16 +492,22 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         do {
             let raw = try await send(mode, timeout: 6)
             if mode == "04" {
-                dtcs = []
-                readiness = nil  // clearing resets the monitors and the freeze frame, so the old values are stale
-                readinessNote = ""
-                freezeFrame = []
-                dtcStatus = Parser.isClearOK(raw) ? "Codes cleared" : "Car did not confirm the clear"
+                if Parser.isClearOK(raw) {
+                    dtcs = []
+                    readiness = nil  // clearing resets the monitors and the freeze frame, so the old values are stale
+                    readinessNote = ""
+                    freezeFrame = []
+                    dtcStatus = "Codes cleared"
+                } else {
+                    // Not confirmed: the codes may still be there, so keep them on screen.
+                    dtcStatus = Parser.hint(raw) ?? "Car did not confirm the clear"
+                }
             } else {
                 let pending = mode == "07"
                 dtcs = Parser.dtcs(raw, isCAN: isCAN, reply: pending ? "47" : "43")
                 let kind = pending ? "pending" : "stored"
-                dtcStatus = dtcs.isEmpty ? "No \(kind) codes" : "\(dtcs.count) \(kind) code(s)"
+                // No codes and no answer are different: say why when the car gave no reply.
+                dtcStatus = dtcs.isEmpty ? (Parser.hint(raw) ?? "No \(kind) codes") : "\(dtcs.count) \(kind) code(s)"
             }
         } catch {
             dtcStatus = "Error: \(error.localizedDescription)"

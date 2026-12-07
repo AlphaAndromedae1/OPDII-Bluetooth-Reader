@@ -83,7 +83,7 @@ enum Parser {
         Sensor(pid: "5C", name: "Engine oil temp", unit: "°C", decode: { b in
             b.first.map { Double($0) - 40 }
         }),
-        // Wide-range O2 bank 1 sensor 1: first two bytes are lambda (1.0 = stoichiometric). Formula unverified on this car.
+        // Oxygen sensor 1, wide range: first two bytes are lambda (1.0 = stoichiometric). Formula as in the PID reference; not yet checked on a real car.
         Sensor(pid: "34", name: "Lambda (air-fuel)", unit: "", decode: { b in
             b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
         }, digits: 3),
