@@ -2,6 +2,7 @@ import Combine
 import CoreBluetooth
 import Foundation
 import MetricKit
+import UIKit
 
 enum OBDError: LocalizedError {
     case notConnected, busy, timeout
@@ -54,6 +55,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var flagged: Set<String> = []  // sensors out of range right now, so each crossing is logged once
     private var silentSince: Date?  // when the car's answers stopped; the poll loop re-runs setup after a while
     private var lastSetup = Date.distantPast  // when the adapter setup last started
+    private var awaySince: Date?  // when the app last left the foreground, so its return can say how long it was away
     @Published private var recorder = Recorder()  // each poll cycle adds a CSV row while it is active
     var recording: Bool { recorder.active }
     var rowCount: Int { recorder.rows }
@@ -73,8 +75,29 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         super.init()
         central = CBCentralManager(delegate: self, queue: nil)
         MXMetricManager.shared.add(self)  // crash reports from earlier runs arrive in CrashReports.swift
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(wentToBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(cameToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         addEvent("App \(version) started; \(genericLimits ? "generic" : "RSX") limits\n")
+    }
+
+    // Screen lock or switching apps. iOS can suspend the app here, so the events show where any missing rows began and ended.
+    @objc private func wentToBackground() {
+        awaySince = Date()
+        addEvent("Went to the background\(recordingClock())\n")
+    }
+
+    @objc private func cameToForeground() {
+        let away = awaySince.map { " after \(Int(Date().timeIntervalSince($0))) s" } ?? ""
+        awaySince = nil
+        addEvent("Back in the foreground\(away)\(recordingClock())\n")
+    }
+
+    // The recording's clock, so each event lines up with the CSV's time_s column.
+    private func recordingClock() -> String {
+        guard let t = recorder.elapsed(now: Date().timeIntervalSinceReferenceDate) else { return "" }
+        return " (recording at \(Int(t)) s)"
     }
 
     // MARK: UI actions
@@ -362,9 +385,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     // Runs queued jobs first, then polls sensors while connected. Only this loop sends commands.
+    // A cycle that got answers goes straight on to its next command: with the screen locked, the adapter's reply is
+    // what wakes the app (bluetooth-central), and a timer would let iOS suspend it before the next command goes out.
     private func startLoop() {
         Task { @MainActor in
             while self.attached {
+                var answered = false
                 if !self.jobs.isEmpty {
                     let action = self.jobs.removeFirst()
                     await action()
@@ -396,8 +422,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                         self.silentSince = nil
                     }
                     if self.recording { self.record(cycle) }
+                    answered = !cycle.isEmpty
                 }
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                // A pass with no answers waits, so a car with no sensors to poll can't spin this loop.
+                if !answered { try? await Task.sleep(nanoseconds: 100_000_000) }
             }
         }
     }

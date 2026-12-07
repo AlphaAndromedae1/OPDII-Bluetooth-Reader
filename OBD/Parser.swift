@@ -288,4 +288,7 @@ struct Recorder {
 
     // A dropped link ends the recording. The rows stay for sharing.
     mutating func stop() { active = false }
+
+    // Seconds since the recording started, or nil when it isn't running. Events use it to line up with time_s.
+    func elapsed(now: TimeInterval) -> TimeInterval? { active ? now - started : nil }
 }

@@ -25,6 +25,8 @@ targets:
         CFBundleVersion: "1"
         UILaunchScreen: {}
         NSBluetoothAlwaysUsageDescription: Connects to your OBD-II Bluetooth adapter to read sensors and trouble codes.
+        # Lets iOS wake the app when the adapter replies, so polling can continue with the screen locked.
+        UIBackgroundModes: [bluetooth-central]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.obdscanner
