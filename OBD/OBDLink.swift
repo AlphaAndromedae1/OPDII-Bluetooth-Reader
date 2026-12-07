@@ -86,6 +86,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
     }
     private var lastAlert: [String: Date] = [:]  // when each alert last went out, so one can't repeat every cycle
+    private var badSince: [String: Date] = [:]  // when each alert condition began, while it holds
     // Generic limits and the J1850 protocols for cars that are not an Acura RSX. Saved as a preference, not a file.
     @Published var genericLimits = UserDefaults.standard.bool(forKey: "genericLimits") {
         didSet {
@@ -560,15 +561,28 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
     }
 
-    // Coolant past the overheat rule, or charging low with the engine running. Each alert waits 5 minutes before it repeats.
+    // Coolant past the overheat rule, or charging low with the engine running. A condition must hold for 20 s before it alerts,
+    // so a single reading or the dip right after the engine starts doesn't.
     private func checkAlerts() {
         guard alertsOn else { return }
-        if let c = values["05"], Parser.overheating(c, generic: genericLimits) {
+        let coolant = values["05"]
+        let hot = coolant.map { Parser.overheating($0, generic: genericLimits) } ?? false
+        if sustained("coolant", hot, for: 20), let c = coolant {
             alert("coolant", "Coolant \(Parser.format(c, digits: 0)) °C: above normal running. Check the cooling system.")
         }
-        if let volts = values["42"], Parser.chargingLow(volts, rpm: values["0C"] ?? 0) {
-            alert("charging", "Charging low: \(Parser.format(volts, digits: 1)) V with the engine running.")
+        let volts = values["42"]
+        let low = volts.map { Parser.chargingLow($0, rpm: values["0C"] ?? 0) } ?? false
+        if sustained("charging", low, for: 20), let v = volts {
+            alert("charging", "Charging low: \(Parser.format(v, digits: 1)) V with the engine running.")
         }
+    }
+
+    // True once `bad` has held without a break for `seconds`. A cycle with no reading counts as not bad.
+    private func sustained(_ key: String, _ bad: Bool, for seconds: TimeInterval) -> Bool {
+        guard bad else { badSince[key] = nil; return false }
+        let since = badSince[key] ?? Date()
+        badSince[key] = since
+        return Date().timeIntervalSince(since) >= seconds
     }
 
     // Logged every time, so the events show it even when no banner appears (the app in the foreground, or permission off).
@@ -762,11 +776,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard attached else { report = ["Sensor check stopped: link dropped"]; return }
         var lines = Parser.sensorChecks(rpm: v["0C"], map: v["0B"], baro: v["33"], iat: v["0F"], ect: v["05"], ambient: v["46"])
         if let volts = v["42"] {
-            let running = (v["0C"] ?? 0) > 0
+            let state = v["0C"].map { $0 > 0 ? "engine running" : "engine off" } ?? "engine speed unknown"
             if Parser.chargingLow(volts, rpm: v["0C"] ?? 0) {
                 lines.append("Charging low: \(Parser.format(volts, digits: 1)) V with the engine running. The manual tests the alternator at 13.5 V.")
             } else {
-                lines.append("Voltage \(Parser.format(volts, digits: 1)) V, \(running ? "engine running" : "engine off").")
+                lines.append("Voltage \(Parser.format(volts, digits: 1)) V, \(state).")
             }
         }
         report = ["Sensor check done"] + lines

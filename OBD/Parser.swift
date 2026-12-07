@@ -211,7 +211,8 @@ enum Parser {
         private var lastT: Double?
         private var lastKmh = 0.0
 
-        var done: Bool { to100 != nil && quarter != nil }
+        // Done at 400 m. 0-100 km/h is reached before that in any car that gets there, so a slow car ends the run without it.
+        var done: Bool { quarter != nil }
         var sampleSeconds: Double? { gaps > 0 ? gapSum / Double(gaps) : nil }
 
         mutating func sample(kmh: Double, t: Double) {

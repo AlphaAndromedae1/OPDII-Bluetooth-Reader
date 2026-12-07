@@ -63,7 +63,7 @@ struct LiveDataView: View {
     }
     private var gearText: String {
         guard let rpm = obd.values["0C"], let kmh = obd.values["0D"] else { return "—" }
-        return Parser.rpmPerKmh(rpm: rpm, kmh: kmh).map { Parser.format($0, digits: 1) } ?? "Moving above 10 km/h"
+        return Parser.rpmPerKmh(rpm: rpm, kmh: kmh).map { Parser.format($0, digits: 1) } ?? "Under 10 km/h"
     }
     private var runText: (String, String) {
         guard let r = obd.run else { return ("", "") }
