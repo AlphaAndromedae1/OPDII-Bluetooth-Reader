@@ -164,7 +164,7 @@ expect(r2.notReady, ["Misfire"], "misfire incomplete, the others done")
 expect(r2.mil, false, "warning light off")
 expect(Parser.readiness([0x00, 0x08, 0x00, 0x00])!.diesel, true, "B3 set means diesel")
 expect(Parser.readiness([0x00, 0x00, 0x00]) == nil, true, "readiness needs four bytes")
-expect(Parser.readiness([0x00, 0x00, 0x10, 0x10])!.notReady, ["A/C refrigerant"], "byte C bit 4 is A/C refrigerant for spark ignition")
+expect(Parser.readiness([0x00, 0x00, 0x10, 0x10])!.notReady, ["Gasoline particulate filter"], "byte C bit 4 is the gasoline particulate filter for spark ignition")
 
 // Freeze frame: the code that set it, and each value from frame 0.
 expect(Parser.freezeBytes("42 0C 00 1A F8\r>", pid: "0C") ?? [], [0x1A, 0xF8], "freeze frame RPM bytes")
@@ -172,6 +172,12 @@ expect(Parser.freezeBytes("41 0C 1A F8\r>", pid: "0C") == nil, true, "a live rep
 expect(Parser.freezeDTC("42 02 00 01 33\r>"), "P0133", "freeze frame code")
 expect(Parser.freezeDTC("42 02 00 00 00\r>"), nil, "no code stored")
 expect(Parser.freezeDTC("NO DATA\r>"), nil, "no freeze frame")
+
+// Recording gaps: a step far longer than the usual one starts a new segment.
+expect(Parser.segments([0, 1, 2, 10, 11, 12]), [0, 0, 0, 1, 1, 1], "a 8 s gap starts a new segment")
+expect(Parser.segments([0, 1, 2]), [0, 0, 0], "steady rows make one segment")
+expect(Parser.segments([5]), [0], "one row is one segment")
+expect(Parser.segments([]), [], "no rows, no segments")
 
 // Recordings: rows split at commas, blanks as nil, and long ones thinned evenly.
 let recRows = Parser.recordingRows("time_s,rpm,speed_kmh\n1.00,1726,\n2.50,,60\n")

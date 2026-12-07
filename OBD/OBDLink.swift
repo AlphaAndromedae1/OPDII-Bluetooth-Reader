@@ -607,6 +607,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @MainActor
     private func readinessRead() async {
         let raw = await ask("0101")
+        guard attached else { return }  // the link dropped while asking; reset has already cleared this
         readiness = Parser.readiness(Parser.pidBytes(raw, pid: "01") ?? [])
         readinessNote = readiness == nil ? (Parser.hint(raw) ?? "No readiness reply from the car.") : ""
         addEvent("Readiness: " + (readiness?.summary ?? readinessNote) + "\n")
@@ -616,6 +617,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @MainActor
     private func freezeFrameRead() async {
         let raw = await ask("020200")  // mode, PID, frame 0: the standard request form
+        guard attached else { return }
         guard let code = Parser.freezeDTC(raw) else {
             freezeFrame = ["No freeze frame stored" + (Parser.hint(raw).map { " (\($0))" } ?? "")]
             addEvent("Freeze frame: \(freezeFrame[0])\n")
@@ -624,6 +626,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         var lines = ["Code that set it: \(code)"]
         let wanted = Parser.dashboard.union(Parser.csvPIDs)
         for s in Parser.sensors where wanted.contains(s.pid) && (supported.isEmpty || supported.contains(s.pid)) {
+            guard attached else { return }
             let reply = await ask("02" + s.pid + "00", timeout: 3)
             if let bytes = Parser.freezeBytes(reply, pid: s.pid), let v = s.decode(bytes) {
                 lines.append("\(s.name): \(String(format: "%g", v)) \(s.unit)")

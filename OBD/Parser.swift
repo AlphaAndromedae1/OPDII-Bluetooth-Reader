@@ -280,7 +280,7 @@ enum Parser {
         for (i, name) in ["Misfire", "Fuel system", "Components"].enumerated() where b & (1 << i) != 0 {
             monitors.append(Readiness.Monitor(name: name, ready: b & (0x10 << i) == 0))
         }
-        let other = ["Catalyst", "Heated catalyst", "Evaporative system", "Secondary air", "A/C refrigerant", "O2 sensor", "O2 sensor heater", "EGR / VVT"]
+        let other = ["Catalyst", "Heated catalyst", "Evaporative system", "Secondary air", "Gasoline particulate filter", "O2 sensor", "O2 sensor heater", "EGR / VVT"]
         for (i, name) in other.enumerated() where c & (1 << i) != 0 {
             monitors.append(Readiness.Monitor(name: name, ready: d & (1 << i) == 0))
         }
@@ -319,6 +319,20 @@ enum Parser {
         guard max > 0, items.count > max else { return items }
         let step = (items.count + max - 1) / max
         return stride(from: 0, to: items.count, by: step).map { items[$0] }
+    }
+
+    // Starts a new segment wherever the time between rows is far longer than usual, so the graph breaks at a gap.
+    static func segments(_ times: [Double]) -> [Int] {
+        let steps = zip(times, times.dropFirst()).map { $1 - $0 }
+        guard !steps.isEmpty else { return times.map { _ in 0 } }
+        let limit = max(3 * steps.sorted()[steps.count / 2], 2)  // more than 3 usual steps, and at least 2 s
+        var segment = 0
+        var out = [0]
+        for step in steps {
+            if step > limit { segment += 1 }
+            out.append(segment)
+        }
+        return out
     }
 
     // Escapes text for an HTML page, so a reply can't break the markup.
