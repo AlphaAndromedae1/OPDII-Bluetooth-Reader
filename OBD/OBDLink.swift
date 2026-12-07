@@ -46,8 +46,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var chars: [CBCharacteristic] = []
     private var servicesLeft = 0
     private var isCAN = false
-    private var jobs: [() async -> Void] = []  // queued actions; the loop runs them in order, between polls
+    private var jobs: [(name: String, run: () async -> Void)] = []  // queued actions; the loop runs them in order, between polls
     private var buffer = ""
+    private var matcher = ReplyMatcher()  // timed-out commands whose replies may still come
+    private var loopID = 0  // each start of the poll loop takes a new number; an older loop stops
+    @Published private(set) var engineWarm = false  // coolant has reached 80 °C this connection; cold-engine limits wait until then
     private var completion: ((Result<String, Error>) -> Void)?
     private var timeoutItem: DispatchWorkItem?
     var liveDataOpen = false  // the Live data screen is showing, so its extra sensors are polled
@@ -158,15 +161,23 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         storage.logSession(text)
     }
 
-    // Events are kept longer than the command log, so a whole drive's flags and state changes stay checkable.
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    // Events are kept longer than the command log, so a whole drive's flags and state changes stay checkable. Each line has the time.
     func addEvent(_ text: String) {
-        events = Parser.trimmed(events + text, keep: 1000)
-        storage.logSession(text)
+        let line = OBDLink.clock.string(from: Date()) + " " + text
+        events = Parser.trimmed(events + line, keep: 1000)
+        storage.logSession(line)
     }
 
     // Logs once when a reading crosses its limit, and once when it comes back.
     private func checkFlag(_ s: Parser.Sensor, _ v: Double) {
-        let bad = Parser.outOfRange(s.pid, v, closedLoop: values["03"] == 2, generic: genericLimits)
+        if s.pid == "05" && v >= 80 { engineWarm = true }
+        let bad = Parser.outOfRange(s.pid, v, closedLoop: values["03"] == 2, generic: genericLimits, warm: engineWarm)
         guard bad != flagged.contains(s.pid) else { return }
         if bad { flagged.insert(s.pid) } else { flagged.remove(s.pid) }
         addEvent("\(s.name) \(bad ? "out of range" : "back in range"): \(String(format: "%g", v)) \(s.unit) (\(genericLimits ? "generic" : "RSX") limits)\n")
@@ -175,16 +186,17 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // mode "03" stored codes, "07" pending codes, "04" clear codes.
     func request(_ mode: String) {
         dtcStatus = "Working…"
-        queue { await self.runDTC(mode) }
+        queue("DTC request \(mode)") { await self.runDTC(mode) }
     }
 
-    func runFullCheck() { queue { await self.fullCheck() } }
-    func runSweep() { queue { await self.sweepProtocols() } }
-    func sendRaw(_ cmd: String) { queue { await self.rawCommand(cmd) } }
+    func runFullCheck() { queue("full check") { await self.fullCheck() } }
+    func runSweep() { queue("protocol sweep") { await self.sweepProtocols() } }
+    func sendRaw(_ cmd: String) { queue("command \(cmd)") { await self.rawCommand(cmd) } }
 
     // Actions run in order, one at a time, on the polling loop. A second tap queues behind the first instead of replacing it.
-    private func queue(_ action: @escaping () async -> Void) {
-        jobs.append(action)
+    // The name goes to the events log, so a gap in the recording can be matched to the action that caused it.
+    private func queue(_ name: String, _ action: @escaping () async -> Void) {
+        jobs.append((name: name, run: action))
         busy = true
     }
 
@@ -239,6 +251,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         storage.endRecording()
         flagged = []
         silentSince = nil
+        matcher.reset()
+        engineWarm = false
         supported = []
         values = [:]
         dtcs = []
@@ -296,7 +310,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             return
         }
         guard c === notifyChar, c.isNotifying else { return }
-        queue { await self.initAdapter() }
+        queue("adapter setup") { await self.initAdapter() }
         startLoop()
     }
 
@@ -311,14 +325,27 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         // Not String(data:encoding:.ascii): one stray byte from a clone would drop the chunk holding '>'.
         let text = String(decoding: data, as: UTF8.self)
         addLog(text)
-        if log.utf8.count > 100_000 { log = String(log.suffix(80_000)) }  // utf8.count is O(1); log.count is O(n) per notification
         buffer += text
-        if buffer.contains(">") { finish(.success(buffer)) }
+        guard buffer.contains(">") else { return }
+        let reply = buffer
+        buffer = ""
+        if matcher.answer() { finish(.success(reply)) }
     }
 
     // Sends one command and resolves with the reply text up to the '>' prompt. One command in flight.
     @MainActor
     func send(_ cmd: String, timeout: Double) async throws -> String {
+        // A command that timed out may still get its reply. Wait for it, so it can't be taken for this command's reply.
+        var waited = 0.0
+        while matcher.owed > 0 && waited < 3 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            waited += 0.05
+        }
+        if matcher.owed > 0 {
+            // Still nothing: the adapter dropped it. Carry on rather than wait forever.
+            addEvent("No reply to an earlier command: carrying on\n")
+            matcher.reset()
+        }
         guard completion == nil else { throw OBDError.busy }
         guard let p = connectedPeripheral, let w = writeChar else { throw OBDError.notConnected }
         return try await withCheckedThrowingContinuation { cont in
@@ -330,13 +357,19 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             }
             buffer = ""
             addLog("> \(cmd)\n")
-            // shortcut: a reply that arrives after its timeout can leak into the next command, add command IDs if the log shows it
-            let item = DispatchWorkItem { [weak self] in self?.finish(.failure(OBDError.timeout)) }
+            let item = DispatchWorkItem { [weak self] in self?.timedOut() }
             timeoutItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: item)
             let type: CBCharacteristicWriteType = w.properties.contains(.write) ? .withResponse : .withoutResponse
             p.writeValue(Data((cmd + "\r").utf8), for: w, type: type)
         }
+    }
+
+    // The command got no reply in time. Its reply may still come, so the matcher keeps count of it.
+    private func timedOut() {
+        guard completion != nil else { return }
+        matcher.timedOut()
+        finish(.failure(OBDError.timeout))
     }
 
     // Resolves the pending command exactly once: the reply, a timeout, or a failure.
@@ -388,18 +421,22 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // A cycle that got answers goes straight on to its next command: with the screen locked, the adapter's reply is
     // what wakes the app (bluetooth-central), and a timer would let iOS suspend it before the next command goes out.
     private func startLoop() {
+        loopID += 1
+        let id = loopID
         Task { @MainActor in
-            while self.attached {
+            while self.attached && id == self.loopID {
                 var answered = false
                 if !self.jobs.isEmpty {
-                    let action = self.jobs.removeFirst()
-                    await action()
+                    let job = self.jobs.removeFirst()
+                    self.addEvent("Started \(job.name)\(self.recordingClock())\n")
+                    await job.run()
+                    self.addEvent("Finished \(job.name)\(self.recordingClock())\n")
                     self.busy = !self.jobs.isEmpty
                 } else if self.connected {
                     // Only the sensors pollable() picks. Unsupported PIDs are skipped so each doesn't cost a timeout every cycle.
                     var cycle: [String: Double] = [:]  // this cycle's readings, for a recording row
                     let cycleStart = Date()
-                    for s in Parser.sensors where self.connected && self.jobs.isEmpty && self.pollable(s.pid) {
+                    for s in Parser.sensors where self.connected && self.jobs.isEmpty && id == self.loopID && self.pollable(s.pid) {
                         let raw = try? await self.send("01" + s.pid, timeout: 2)
                         let bytes = raw.flatMap { Parser.pidBytes($0, pid: s.pid) }
                         let v = bytes.flatMap(s.decode)
@@ -416,13 +453,17 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                             self.addEvent("No answers from the car for \(Int(silent)) s: running adapter setup again\n")
                             self.silentSince = nil
                             // shortcut: setup sends ATSP0, so a protocol the sweep found is lost; keep it if a sweep-only car needs it.
-                            self.queue { await self.initAdapter() }
+                            self.queue("adapter setup") { await self.initAdapter() }
                         }
                     } else {
                         self.silentSince = nil
                     }
                     if self.recording { self.record(cycle) }
                     answered = !cycle.isEmpty
+                } else if Date().timeIntervalSince(self.lastSetup) >= 15 {
+                    // Setup never finished, for example after a silent first reply. Try again, so the link doesn't stay dead until a reconnect.
+                    self.addEvent("Adapter setup did not finish: trying again\n")
+                    self.queue("adapter setup") { await self.initAdapter() }
                 }
                 // A pass with no answers waits, so a car with no sensors to poll can't spin this loop.
                 if !answered { try? await Task.sleep(nanoseconds: 100_000_000) }

@@ -82,6 +82,11 @@ expect(Parser.outOfRange("05", 75, closedLoop: false, generic: true), false, "ge
 expect(Parser.outOfRange("06", 30, closedLoop: true, generic: true), true, "generic trim +30% is red")
 expect(Parser.outOfRange("07", 30, closedLoop: true), true, "RSX long-term trim +30% is red")
 expect(Parser.outOfRange("15", 0.05, closedLoop: false), true, "O2 voltage stuck low is red")
+expect(Parser.outOfRange("15", 0.05, closedLoop: false, warm: false), false, "cold rear O2 is not red")
+expect(Parser.outOfRange("15", 0.05, closedLoop: false, warm: true), true, "warm rear O2 stuck low is red")
+expect(Parser.outOfRange("05", 40, closedLoop: false, warm: false), false, "cold engine at 40 C is not red")
+expect(Parser.outOfRange("05", 40, closedLoop: false, warm: true), true, "warm engine at 40 C is red")
+expect(Parser.outOfRange("05", 110, closedLoop: false, warm: false), true, "cold engine at 110 C is still red")
 expect(Parser.note("34", 0.9), "Rich", "lambda 0.9 is rich")
 expect(Parser.note("34", 1.1), "Lean", "lambda 1.1 is lean")
 expect(Parser.note("34", 1.0), "Stoich", "lambda 1.0 is stoichiometric")
@@ -131,6 +136,21 @@ rec.toggle(now: 20)
 expect(rec.rows, 0, "a new recording starts from zero rows")
 rec.stop()
 expect(rec.active, false, "a dropped link ends the recording")
+
+// Reply matching: a reply that comes after its command timed out belongs to that command.
+var matcher = ReplyMatcher()
+expect(matcher.answer(), true, "a reply with nothing timed out answers the command")
+matcher.timedOut()
+expect(matcher.answer(), false, "a reply after a timeout belongs to the timed-out command")
+expect(matcher.answer(), true, "the next reply belongs to the current command")
+matcher.timedOut()
+matcher.timedOut()
+expect(matcher.answer(), false, "first of two late replies")
+expect(matcher.answer(), false, "second of two late replies")
+expect(matcher.answer(), true, "then the current command")
+matcher.timedOut()
+matcher.reset()
+expect(matcher.answer(), true, "reset forgets timed-out commands")
 
 // Storage: each test gets its own folder. Writes reach disk at once, a relaunch keeps the last run, and the caps and cleanup hold.
 func freshFolder() -> URL {

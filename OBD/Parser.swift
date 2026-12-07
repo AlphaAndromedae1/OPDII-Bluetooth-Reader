@@ -121,14 +121,17 @@ enum Parser {
     }
 
     // True when a reading is outside its limit (shown red). RSX manual values by default; generic rules of thumb when generic is set.
-    // Trims and lambda only count in closed loop, where the ECU steers toward stoichiometry.
-    static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool, generic: Bool = false) -> Bool {
+    // Trims and lambda only count in closed loop, where the ECU steers toward stoichiometry. Coolant's low side and the rear O2
+    // only count once the engine is warm, since a cold engine reads low on every drive.
+    static func outOfRange(_ pid: String, _ v: Double, closedLoop: Bool, generic: Bool = false, warm: Bool = true) -> Bool {
         switch pid {
-        case "05": return generic ? (v < 70 || v > 110) : (v < 80 || v > 100)   // RSX manual: about 80-100 C warmed up
+        case "05":
+            let (low, high) = generic ? (70.0, 110.0) : (80.0, 100.0)  // RSX manual: about 80-100 C warmed up
+            return v > high || (warm && v < low)
         case "06": return closedLoop && (generic ? abs(v) > 25 : (v < -30 || v > 50))   // RSX manual: short-term trim 0.7-1.5
         case "07": return closedLoop && (generic ? abs(v) > 25 : (v < -19 || v > 17))   // RSX manual: long-term trim 0.81-1.17
         case "34": return closedLoop && abs(v - 1) > 0.05     // not in any manual; same for both. 0.03 flagged normal closed-loop swing on a drive
-        case "15": return v < 0.1 || v > 0.9                  // RSX manual: secondary O2 about 0.1-0.9 V at idle
+        case "15": return warm && (v < 0.1 || v > 0.9)        // RSX manual: secondary O2 about 0.1-0.9 V at idle
         default: return false
         }
     }
@@ -291,4 +294,21 @@ struct Recorder {
 
     // Seconds since the recording started, or nil when it isn't running. Events use it to line up with time_s.
     func elapsed(now: TimeInterval) -> TimeInterval? { active ? now - started : nil }
+}
+
+// Pairs the adapter's replies with commands. The adapter answers in order, so a reply that arrives after its command
+// timed out belongs to that command, not to the one sent after it.
+struct ReplyMatcher {
+    private(set) var owed = 0  // replies still due for commands that timed out
+
+    mutating func timedOut() { owed += 1 }
+
+    // True when this reply answers the command still waiting; false when it answers one that already timed out.
+    mutating func answer() -> Bool {
+        guard owed > 0 else { return true }
+        owed -= 1
+        return false
+    }
+
+    mutating func reset() { owed = 0 }
 }

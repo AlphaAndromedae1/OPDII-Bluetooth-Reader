@@ -1,4 +1,16 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+// The export is built when it is shared, not on every redraw of the Debugger.
+struct ExportText: Transferable {
+    let make: @MainActor () -> String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { item in
+            await MainActor.run { Data(item.make().utf8) }
+        }
+    }
+}
 
 struct DebugView: View {
     @EnvironmentObject private var obd: OBDLink
@@ -61,7 +73,7 @@ struct DebugView: View {
             }
 
             Section("Log") {
-                ShareLink("Share report and log", item: obd.exportText)
+                ShareLink("Share report and log", item: ExportText(make: { obd.exportText }))
                 Text("The export includes your car's VIN.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
