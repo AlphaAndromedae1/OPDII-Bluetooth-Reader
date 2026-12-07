@@ -282,6 +282,21 @@ var steady = Parser.Trip()
 for _ in 0..<100 { steady.add(lph: 6, kmh: 100, seconds: 5) }
 expect(steady.per100km.map { ($0 * 10).rounded() }, 60.0, "steady 6 L/h at 100 km/h averages 6.0 L/100 km")
 
+// Mode 06 (CAN): 9-byte records of MID, TID, UAS, value, min, max. Pass when value is within its limits.
+let one = Parser.MonitorTest(mid: 1, tid: 2, value: 5, min: 3, max: 10)
+expect(Parser.monitorTests("46 01 02 01 00 05 00 03 00 0A"), [one], "one record: value 5 within 3 to 10")
+expect(one.passed, true, "5 is within 3 to 10")
+let two = Parser.monitorTests("46 01 02 01 00 05 00 03 00 0A 01 03 01 00 0B 00 03 00 0A")
+expect(two.count, 2, "two records read")
+expect(two[1].passed, false, "11 is outside 3 to 10")
+expect(Parser.monitorTests("46 01 04 81 FF FE FF FB 00 00").first?.value, -2, "UAS 0x81 reads the value as signed")
+expect(Parser.monitorTests("46 01 04 81 FF FE FF FB 00 00").first?.passed, true, "signed -2 within -5 to 0")
+expect(Parser.monitorTests("0: 46 01 02 01 00 05 00 03\n1: 00 0A"), [one], "a record split across two CAN frames joins up")
+expect(Parser.monitorTests("0: 46 01 02 01 00 05 00 03\n1: 00 0A AA AA AA"), [one], "padding in the last frame adds no record")
+expect(Parser.monitorTests("NO DATA"), [], "NO DATA reads no records")
+expect(Parser.idBytes("46 00 80 00 00 00", reply: "46", id: "00"), [0x80, 0, 0, 0], "monitor bitmap bytes read")
+expect(Parser.pidBytes("41 0C 1A F8", pid: "0C"), [0x1A, 0xF8], "PID bytes still read through the shared helper")
+
 if failures == 0 {
     print("all checks passed")
 } else {

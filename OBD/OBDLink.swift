@@ -206,6 +206,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func runSweep() { queue("protocol sweep") { await self.sweepProtocols() } }
     func runReadiness() { queue("readiness") { await self.readinessRead() } }
     func runFreezeFrame() { queue("freeze frame") { await self.freezeFrameRead() } }
+    func runMonitors() { queue("monitor tests") { await self.monitorRead() } }
     func sendRaw(_ cmd: String) { queue("command \(cmd)") { await self.rawCommand(cmd) } }
 
     // Actions run in order, one at a time, on the polling loop. A second tap queues behind the first instead of replacing it.
@@ -670,6 +671,43 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         freezeFrame = lines
         addEvent("Freeze frame: " + lines.joined(separator: "; ") + "\n")
+    }
+
+    // Mode 06 (CAN cars): each monitor the car lists, and every test against its limits. Read only.
+    @MainActor
+    private func monitorRead() async {
+        report = ["Monitor tests running…"]
+        guard isCAN else {
+            report = ["Monitor tests are only decoded on CAN cars. This car is not on CAN, so its mode 06 layout is not read."]
+            return
+        }
+        // The support bitmaps, read the same way as the PID list: the next block is asked for only if its first monitor is listed.
+        var mids: [String] = []
+        var base = 0x00
+        while base < 0xE0 {
+            let id = String(format: "%02X", base)
+            let raw = await ask("06" + id)
+            guard let bytes = Parser.idBytes(raw, reply: "46", id: id) else { break }
+            let block = Parser.supported(bytes, base: base)
+            mids += block
+            if !block.contains(String(format: "%02X", base + 0x20)) { break }
+            base += 0x20
+        }
+        var results: [String] = []
+        var outside = 0
+        for mid in mids {
+            guard attached else { break }
+            let raw = await ask("06" + mid, timeout: 5)
+            for t in Parser.monitorTests(raw) {
+                if !t.passed { outside += 1 }
+                results.append("Monitor \(mid), test \(String(format: "%02X", t.tid)): value \(t.value), limits \(t.min) to \(t.max) (\(t.passed ? "within" : "outside"))")
+            }
+        }
+        guard attached else { report = ["Monitor tests stopped: link dropped"]; return }
+        report = mids.isEmpty
+            ? ["The car lists no monitors (mode 06 may not be supported on this car)"]
+            : ["Monitor tests done: \(results.count) results, \(outside) outside limits"] + results
+        addEvent("Monitor tests: \(results.count) results, \(outside) outside limits\n")
     }
 
     // Writes an HTML page with the last full check, codes, readiness and freeze frame. It goes to the temporary folder, so it is not kept.

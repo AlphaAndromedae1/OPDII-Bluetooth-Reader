@@ -34,6 +34,10 @@ struct DebugView: View {
                     .disabled(!obd.attached || obd.busy)
                 Button("Protocol sweep (can take minutes)") { obd.runSweep() }
                     .disabled(!obd.attached || obd.busy)
+                Button("Monitor tests (CAN cars)") { obd.runMonitors() }
+                    .disabled(!obd.attached || obd.busy)
+                Text("Reads each emissions monitor the car lists and checks its tests against their limits. Read only.")
+                    .font(.footnote)
             }
 
             Section("Raw command") {

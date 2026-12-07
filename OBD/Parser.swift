@@ -197,13 +197,15 @@ enum Parser {
         tokens.filter { isHexByte($0) }.compactMap { UInt8($0, radix: 16) }
     }
 
-    // Data bytes of the "41 <pid>" reply line, or nil when the car gave no answer (NO DATA, ?, ...).
-    static func pidBytes(_ raw: String, pid: String) -> [UInt8]? {
-        for line in lines(raw) where line.count >= 2 && line[0] == "41" && line[1].uppercased() == pid {
+    // Data bytes of the "<reply> <id>" line: 41 for a PID, 46 for a monitor. Nil when the car gave no answer (NO DATA, ?, ...).
+    static func idBytes(_ raw: String, reply: String, id: String) -> [UInt8]? {
+        for line in lines(raw) where line.count >= 2 && line[0] == reply && line[1].uppercased() == id {
             return hexBytes(Array(line.dropFirst(2)))
         }
         return nil
     }
+
+    static func pidBytes(_ raw: String, pid: String) -> [UInt8]? { idBytes(raw, reply: "41", id: pid) }
 
     // ATDPN prints the protocol: "A6" when auto-detected, or "6". Protocols 6-C are CAN.
     static func isCAN(_ dpn: String) -> Bool {
@@ -356,6 +358,53 @@ enum Parser {
             return hexBytes(Array(line.dropFirst(3)))
         }
         return nil
+    }
+
+    // One mode 06 test: the monitor (MID), the test (TID), and its value against its limits. Scaling is not applied: value and
+    // limits share it, so the pass or fail holds on the raw numbers.
+    struct MonitorTest: Equatable {
+        let mid: UInt8
+        let tid: UInt8
+        let value: Int
+        let min: Int
+        let max: Int
+        var passed: Bool { value >= min && value <= max }
+    }
+
+    // CAN mode 06 replies: "46 <MID>" then 9-byte records of MID, TID, UAS, value, min, max. A UAS byte with 0x80 set means signed.
+    // shortcut: K-line mode 06 has another layout and is not decoded; TIDs are shown as numbers, not names.
+    static func monitorTests(_ raw: String) -> [MonitorTest] {
+        var bytes: [UInt8] = []
+        for var t in lines(raw) {
+            if let marker = t.first, marker.hasSuffix(":") {  // CAN frame: "0:" starts the reply, later frames carry data only
+                t.removeFirst()
+                if marker == "0:" {
+                    guard t.first == "46" else { continue }
+                    bytes += hexBytes(Array(t.dropFirst()))
+                } else if !bytes.isEmpty {
+                    bytes += hexBytes(t)
+                }
+            } else if t.first == "46" {
+                bytes += hexBytes(Array(t.dropFirst()))
+            }
+        }
+        var out: [MonitorTest] = []
+        var i = 0
+        while i + 9 <= bytes.count {
+            let r = Array(bytes[i..<i + 9])
+            i += 9
+            let signed = r[2] & 0x80 != 0
+            let test = MonitorTest(mid: r[0], tid: r[1], value: word(r[3], r[4], signed: signed),
+                                   min: word(r[5], r[6], signed: signed), max: word(r[7], r[8], signed: signed))
+            // Padding in the last CAN frame reads as all zeros; a real record always has a MID.
+            if r.contains(where: { $0 != 0 }) { out.append(test) }
+        }
+        return out
+    }
+
+    private static func word(_ hi: UInt8, _ lo: UInt8, signed: Bool) -> Int {
+        let raw = (Int(hi) << 8) | Int(lo)
+        return signed ? Int(Int16(truncatingIfNeeded: raw)) : raw
     }
 
     // Splits a recording into rows: the time, then one value per column, blank cells as nil. The header line is skipped.
