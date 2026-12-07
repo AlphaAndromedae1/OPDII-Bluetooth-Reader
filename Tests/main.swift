@@ -103,6 +103,8 @@ expect(Parser.shouldPoll("06", supported: ["06"], liveDataOpen: true, recording:
 expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: false, recording: true), true, "recording polls lambda for the CSV")
 expect(Parser.shouldPoll("0B", supported: ["0C"], liveDataOpen: true, recording: true), false, "unsupported CSV sensor is skipped")
 expect(Parser.shouldPoll("42", supported: ["0C"], liveDataOpen: false, recording: false), false, "unsupported dashboard sensor is skipped")
+expect(Parser.shouldPoll("03", supported: ["03"], liveDataOpen: false, recording: true), true, "recording polls fuel control, so lambda's closed-loop limit can apply")
+expect(Parser.shouldPoll("03", supported: ["03"], liveDataOpen: false, recording: false), false, "fuel control is not polled on the main screen")
 
 // Values kept when the Live data screen closes: only the dashboard ones.
 expect(Parser.keepDashboard(["0C": 1726, "34": 1.0, "05": 84]), ["0C": 1726, "05": 84], "Live data values dropped, dashboard kept")

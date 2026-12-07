@@ -13,9 +13,10 @@ struct SensorRow: View {
                 let number = sensor.unit.isEmpty
                     ? SensorRow.format(v, digits: sensor.digits)
                     : "\(SensorRow.format(v, digits: sensor.digits)) \(sensor.unit)"
-                // Fuel control shows its label only: the number is just the code.
-                let parts = [sensor.pid == "03" ? nil : number, Parser.note(sensor.pid, v)].compactMap { $0 }
                 let bad = Parser.outOfRange(sensor.pid, v, closedLoop: obd.values["03"] == 2, generic: obd.genericLimits)
+                // Fuel control shows its label only: the number is just the code.
+                // The words matter as much as the red: colour alone is missed by colour-blind users and VoiceOver.
+                let parts = [sensor.pid == "03" ? nil : number, Parser.note(sensor.pid, v), bad ? "Out of range" : nil].compactMap { $0 }
                 Text(parts.joined(separator: " · ")).foregroundStyle(bad ? Color.red : Color.primary)
             } else {
                 Text("—")
@@ -43,7 +44,7 @@ struct LiveDataView: View {
             Section("Recording") {
                 Button(obd.recording ? "Stop recording" : "Start recording") { obd.toggleRecording() }
                     .disabled(!obd.connected && !obd.recording)
-                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. While recording, only the CSV sensors update here, so the rows stay fast. Each row is saved as it is recorded, so a crash keeps it. The last recording is kept for 7 days or until the next one starts.")
+                Text("One CSV row per poll cycle; a blank cell means no answer that cycle. While recording, only the CSV sensors and fuel control update here, so the rows stay fast. Each row is saved as it is recorded, so a crash keeps it. The last recording is kept for 7 days or until the next one starts.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

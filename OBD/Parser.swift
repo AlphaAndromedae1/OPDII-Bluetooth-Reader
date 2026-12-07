@@ -13,7 +13,7 @@ enum Parser {
     static let sensors: [Sensor] = [
         Sensor(pid: "0C", name: "Engine RPM", unit: "rpm", decode: { b in
             b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 4 : nil
-        }),
+        }, digits: 0),
         Sensor(pid: "0D", name: "Vehicle speed", unit: "km/h", decode: { b in
             b.first.map { Double($0) }
         }),
@@ -101,11 +101,12 @@ enum Parser {
     static let csvPIDs = ["0C", "0D", "0B", "0F", "34"]
 
     // Which PIDs a poll cycle asks for. Support list unknown: dashboard only. Known: only what the car reports,
-    // plus the open Live data screen. While recording, only the CSV sensors and the dashboard, so the rows stay fast.
+    // plus the open Live data screen. While recording, only the CSV sensors, the dashboard and fuel control, so the rows stay fast.
+    // Fuel control is there because lambda's closed-loop limit needs it.
     static func shouldPoll(_ pid: String, supported: Set<String>, liveDataOpen: Bool, recording: Bool) -> Bool {
         if supported.isEmpty { return dashboard.contains(pid) }
         guard supported.contains(pid) else { return false }
-        if recording { return csvPIDs.contains(pid) || dashboard.contains(pid) }
+        if recording { return csvPIDs.contains(pid) || dashboard.contains(pid) || pid == "03" }
         return liveDataOpen || dashboard.contains(pid)
     }
 

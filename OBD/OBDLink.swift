@@ -23,7 +23,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let peripheral: CBPeripheral
     }
 
-    @Published var status = "Starting Bluetooth…"
+    @Published var status = "Starting Bluetooth…" {
+        didSet { if status != oldValue { addEvent("Status: \(status)\n") } }  // link changes reach the events log, so a crash keeps them
+    }
     @Published var devices: [Device] = []
     @Published var scanning = false
     @Published var attached = false   // a peripheral is connected, even if adapter setup failed
@@ -108,6 +110,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         recorder.toggle(now: Date().timeIntervalSinceReferenceDate)
         if recorder.active { storage.startRecording() } else { storage.endRecording() }
         addEvent(recorder.active ? "Recording started\n" : "Recording stopped: \(recorder.rows) rows\n")
+        // Without the support list, MAP and lambda are never polled, so their columns stay blank.
+        if recorder.active && supported.isEmpty { addEvent("Support list not read: MAP and lambda columns will be blank\n") }
     }
 
     // Drops readings the main screen doesn't show, and logs how many went.
@@ -198,7 +202,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        reset("Disconnected")
+        reset(error.map { "Disconnected: \($0.localizedDescription)" } ?? "Disconnected")
     }
 
     private func reset(_ message: String) {
@@ -449,6 +453,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             report.append("\(name): " + Parser.text(raw))
         }
         for s in Parser.sensors {
+            guard attached else { break }  // a dropped link fails every ask at once; don't report the rest as results
             if !supported.isEmpty && !supported.contains(s.pid) {
                 report.append("\(s.name): not supported by car")
                 continue
@@ -460,7 +465,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 report.append("\(s.name): " + (Parser.hint(raw) ?? Parser.text(raw)))
             }
         }
-        report[0] = "Full check done"
+        report[0] = attached ? "Full check done" : "Full check stopped: link dropped"
     }
 
     // Tries K-line and CAN protocols in turn. Stops at the first one that answers 0100 and keeps it.
@@ -469,6 +474,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         report = ["Sweep running…"]
         let protocols = genericLimits ? ["1", "2", "3", "4", "5", "6", "7", "8", "9"] : ["3", "4", "5", "6", "7", "8", "9"]
         for p in protocols {
+            guard attached else { break }
             _ = await ask("ATSP" + p)
             let raw = await ask("0100", timeout: 15)
             if Parser.pidBytes(raw, pid: "00") != nil {
@@ -482,6 +488,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             }
             report.append("Protocol \(p): " + (Parser.hint(raw) ?? Parser.text(raw)))
         }
+        guard attached else { report[0] = "Sweep stopped: link dropped"; return }
         _ = await ask("ATSP0")
         report[0] = "Sweep done: no protocol answered. Ignition on? Wiring? Auto protocol restored."
     }
