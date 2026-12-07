@@ -73,7 +73,8 @@ struct DebugView: View {
             }
 
             Section("Log") {
-                ShareLink("Share report and log", item: ExportText(make: { obd.exportText }))
+                ShareLink("Share report and log", item: ExportText(make: { obd.exportText }),
+                          preview: SharePreview("OBD Scanner report", image: Image(systemName: "doc.text")))
                 Text("The export includes your car's VIN.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
