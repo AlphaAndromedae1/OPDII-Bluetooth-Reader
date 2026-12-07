@@ -189,7 +189,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let bad = Parser.outOfRange(s.pid, v, closedLoop: values["03"] == 2, generic: genericLimits, warm: engineWarm)
         guard bad != flagged.contains(s.pid) else { return }
         if bad { flagged.insert(s.pid) } else { flagged.remove(s.pid) }
-        addEvent("\(s.name) \(bad ? "out of range" : "back in range"): \(String(format: "%g", v)) \(s.unit) (\(genericLimits ? "generic" : "RSX") limits)\n")
+        addEvent("\(s.name) \(bad ? "out of range" : "back in range"): \(Parser.format(v, digits: s.digits)) \(s.unit) (\(genericLimits ? "generic" : "RSX") limits)\n")
     }
 
     // mode "03" stored codes, "07" pending codes, "04" clear codes.
@@ -573,7 +573,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             }
             let raw = await ask("01" + s.pid, timeout: 2)
             if let bytes = Parser.pidBytes(raw, pid: s.pid), let value = s.decode(bytes) {
-                report.append("\(s.name): \(String(format: "%g", value)) \(s.unit)")
+                report.append("\(s.name): \(Parser.format(value, digits: s.digits)) \(s.unit)")
             } else {
                 report.append("\(s.name): " + (Parser.hint(raw) ?? Parser.text(raw)))
             }
@@ -640,7 +640,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             guard attached else { return }
             let reply = await ask("02" + s.pid + "00", timeout: 3)
             if let bytes = Parser.freezeBytes(reply, pid: s.pid), let v = s.decode(bytes) {
-                lines.append("\(s.name): \(String(format: "%g", v)) \(s.unit)")
+                lines.append("\(s.name): \(Parser.format(v, digits: s.digits)) \(s.unit)")
             } else {
                 lines.append("\(s.name): no value")
             }

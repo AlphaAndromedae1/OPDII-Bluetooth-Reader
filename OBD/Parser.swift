@@ -231,6 +231,12 @@ enum Parser {
         ([String(format: "%.2f", time)] + pids.map { values[$0].map { String(format: "%g", $0) } ?? "" }).joined(separator: ",")
     }
 
+    // Rounds to the sensor's decimal places, then drops trailing zeros (86 stays "86"). Used everywhere a reading is shown.
+    static func format(_ v: Double, digits: Int) -> String {
+        let scale = pow(10, Double(digits))
+        return String(format: "%g", (v * scale).rounded() / scale)
+    }
+
     // A reply on one line per row, for the debugger: "41 0C 1A F8 | 41 0D 3C".
     static func text(_ raw: String) -> String {
         lines(raw).map { $0.joined(separator: " ") }.joined(separator: " | ")

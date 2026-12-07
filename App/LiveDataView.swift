@@ -14,8 +14,8 @@ struct SensorRow: View {
                 Text("not read while recording").foregroundStyle(.secondary)
             } else if let v = obd.values[sensor.pid] {
                 let number = sensor.unit.isEmpty
-                    ? SensorRow.format(v, digits: sensor.digits)
-                    : "\(SensorRow.format(v, digits: sensor.digits)) \(sensor.unit)"
+                    ? Parser.format(v, digits: sensor.digits)
+                    : "\(Parser.format(v, digits: sensor.digits)) \(sensor.unit)"
                 let bad = Parser.outOfRange(sensor.pid, v, closedLoop: obd.values["03"] == 2, generic: obd.genericLimits, warm: obd.engineWarm)
                 // Fuel control shows its label only: the number is just the code.
                 // The words matter as much as the red: colour alone is missed by colour-blind users and VoiceOver.
@@ -27,11 +27,6 @@ struct SensorRow: View {
         }
     }
 
-    // Rounds to the sensor's decimal places, then drops trailing zeros (86 stays "86").
-    static func format(_ v: Double, digits: Int) -> String {
-        let scale = pow(10, Double(digits))
-        return String(format: "%g", (v * scale).rounded() / scale)
-    }
 }
 
 // Sensors beyond the dashboard. Once the car's support list is read, only the sensors it reports are listed.

@@ -187,6 +187,11 @@ expect(Parser.vin("NO DATA\r>") == nil, true, "no VIN reply")
 expect(Parser.note("03", 0), "Engine off", "engine off is labelled")
 expect(Parser.sensors.first { $0.pid == "03" }?.decode([0]) ?? -1, 0, "engine off decodes to 0")
 
+// Display rounding: to the sensor's decimal places, without trailing zeros.
+expect(Parser.format(49.8039, digits: 1), "49.8", "engine load rounds to one decimal")
+expect(Parser.format(86, digits: 0), "86", "whole numbers keep no decimals")
+expect(Parser.format(0.996, digits: 3), "0.996", "lambda keeps three decimals")
+
 // Recordings: rows split at commas, blanks as nil, and long ones thinned evenly.
 let recRows = Parser.recordingRows("time_s,rpm,speed_kmh\n1.00,1726,\n2.50,,60\n")
 expect(recRows.count, 2, "two rows after the header")
