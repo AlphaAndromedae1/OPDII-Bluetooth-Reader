@@ -120,8 +120,9 @@ enum Parser {
 
     // The request for one PID. On K-line one ECU answers, so "1" (one reply expected) lets the adapter move on as soon as the reply
     // arrives. The adapter still waits its P3 delay (PP 1D, about 59 ms) before each K-line request, so the ECU's spacing is unchanged.
-    static func pollCommand(_ pid: String, isCAN: Bool, fast: Bool) -> String {
-        "01" + pid + (fast && !isCAN ? "1" : "")
+    // The caller passes fast only when the protocol is known to be K-line.
+    static func pollCommand(_ pid: String, fast: Bool) -> String {
+        "01" + pid + (fast ? "1" : "")
     }
 
     // Keeps the main screen's readings and the fuel ones, which are polled all the time. Others are dropped, so they cannot look current when the Live data screen reopens.
@@ -304,13 +305,17 @@ enum Parser {
 
     static func pidBytes(_ raw: String, pid: String) -> [UInt8]? { idBytes(raw, reply: "41", id: pid) }
 
-    // ATDPN prints the protocol: "A6" when auto-detected, or "6". Protocols 6-C are CAN.
-    static func isCAN(_ dpn: String) -> Bool {
+    // ATDPN prints the protocol: "A6" when auto-detected, or "6". Nil for a message such as "A0" or "UNABLE TO CONNECT".
+    static func protocolNumber(_ dpn: String) -> Int? {
         let s = dpn.uppercased().filter { $0.isHexDigit }
+        guard s.count <= 2 else { return nil }
         let digits = s.count == 2 && s.hasPrefix("A") ? String(s.suffix(1)) : s
-        guard let v = Int(digits, radix: 16) else { return false }
-        return (6...12).contains(v)
+        return Int(digits, radix: 16)
     }
+
+    // Protocols 6-C are CAN; 3-5 are the K-line protocols (ISO 9141 and KWP 2000).
+    static func isCAN(_ dpn: String) -> Bool { (6...12).contains(protocolNumber(dpn) ?? 0) }
+    static func isKLine(_ dpn: String) -> Bool { (3...5).contains(protocolNumber(dpn) ?? 0) }
 
     // Two-byte DTC -> code such as P0133. Top bits pick the system, then the four hex digits.
     static func dtcCode(_ a: UInt8, _ b: UInt8) -> String {

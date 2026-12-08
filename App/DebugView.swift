@@ -110,5 +110,7 @@ struct DebugView: View {
             }
         }
         .navigationTitle("Debugger")
+        .onAppear { obd.debuggerOpen = true }  // the command log is published only while this screen is open
+        .onDisappear { obd.debuggerOpen = false }
     }
 }

@@ -38,7 +38,9 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published var dtcs: [String] = []
     @Published var dtcStatus = ""
     @Published var report: [String] = []  // result of the last debugger action
-    @Published var log = ""
+    @Published var log = ""  // the Debugger's copy of logText; kept up to date only while the Debugger is open, so the main screen isn't redrawn per reply
+    private var logText = ""  // the command log, kept whether or not the Debugger is open
+    var debuggerOpen = false { didSet { if debuggerOpen { log = logText } } }  // set by DebugView
     @Published var readiness: Readiness?  // last emissions readiness read; nil until it is read
     @Published var readinessNote = ""  // why the readiness isn't shown, when it isn't
     @Published var freezeFrame: [String] = []  // the code that set the freeze frame, then its values
@@ -51,7 +53,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var notifyChar: CBCharacteristic?
     private var chars: [CBCharacteristic] = []
     private var servicesLeft = 0
-    private var isCAN = false
+    private var isCAN = false  // from ATDPN, or the protocol the sweep kept
+    private var kLine = false  // the protocol is K-line; only then is the one-reply digit sent
+    private var lastSupportTry = Date.distantPast  // when the support list was last tried, while it is empty
+    private var supportRetryLogged = false  // the first failed retry of a connection is logged once
+    private var voltageFromAdapter = false  // module voltage this cycle is the adapter's ATRV reading, not the car's PID 42
+    private var voltageFallbackLogged = false  // the first ATRV fallback of a connection is logged once
     private var jobs: [(name: String, run: () async -> Void)] = []  // queued actions; the loop runs them in order, between polls
     private var buffer = ""
     private var matcher = ReplyMatcher()  // timed-out commands whose replies may still come
@@ -196,7 +203,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     // The debugger log is capped in memory; the session file on disk has its own cap.
     func addLog(_ text: String) {
-        log = Parser.trimmed(log + text, keep: 300)
+        logText = Parser.trimmed(logText + text, keep: 300)
+        if debuggerOpen { log = logText }
         storage.logSession(text)
     }
 
@@ -247,7 +255,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     var exportText: String {
         var lines = ["Status: \(status)", "", "Report:"]
         lines += report
-        lines += ["", "Events:", events, "", "Log:", log]
+        lines += ["", "Events:", events, "", "Log:", logText]
         if !previousRun.isEmpty { lines += ["", "Previous run (from before this launch):", previousRun] }
         return lines.joined(separator: "\n")
     }
@@ -297,6 +305,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         matcher.reset()
         engineWarm = false
         supported = []
+        isCAN = false
+        kLine = false
+        supportRetryLogged = false
+        voltageFromAdapter = false
+        voltageFallbackLogged = false
         values = [:]
         fuelLph = nil
         fuelMeasured = false
@@ -450,6 +463,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @MainActor
     private func initAdapter() async {
         lastSetup = Date()
+        lastSupportTry = Date()  // the first retry waits 15 s, the same as the first query's wait
         do {
             let info = await ask("ATI", timeout: 3)  // logged so the adapter's version is in every events log
             addEvent("Adapter: \(Parser.text(info))\n")
@@ -459,9 +473,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             // First query makes the adapter search for the car's protocol; it can take ~10 s.
             let reply = try await send("0100", timeout: 15)
             let dpn = try await send("ATDPN", timeout: 3)
-            isCAN = Parser.isCAN(dpn)
-            let mode = isCAN ? "CAN, one request per PID" : (fastPolling ? "K-line, one reply expected per request" : "K-line, adapter timer per request")
-            addEvent("Polling: \(mode)\n")
+            setProtocol(dpn)
             connected = true
             if Parser.pidBytes(reply, pid: "00") != nil {
                 await loadSupported()
@@ -473,6 +485,31 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             // Disconnecting during setup also throws; keep the "Disconnected" message in that case.
             if attached { status = "Adapter setup failed: \(error.localizedDescription)" }
         }
+    }
+
+    // Reads the support list again while it is empty. A car that answers 0100 only once its engine runs gets its full list, and the status clears.
+    @MainActor
+    private func retrySupport() async {
+        _ = await ask("0100", timeout: 15)  // same wait as setup: the adapter may need ~10 s to find the protocol
+        await loadSupported()
+        guard !supported.isEmpty else {
+            if !supportRetryLogged {
+                supportRetryLogged = true
+                addEvent("Support list not read yet: trying again every 15 s\(recordingClock())\n")
+            }
+            return
+        }
+        setProtocol(await ask("ATDPN", timeout: 3))
+        addEvent("Support list read: \(supported.count) PIDs\n")
+        status = "Connected"
+    }
+
+    // The protocol from ATDPN. Sets what polling and the monitor checks use, and says in the events log which mode is in use.
+    private func setProtocol(_ dpn: String) {
+        isCAN = Parser.isCAN(dpn)
+        kLine = Parser.isKLine(dpn)
+        let mode = isCAN ? "CAN, one request per PID" : !kLine ? "protocol not known, plain requests" : fastPolling ? "K-line, one reply expected per request" : "K-line, adapter timer per request"
+        addEvent("Protocol: \(Parser.text(dpn)); polling: \(mode)\n")
     }
 
     // Runs queued jobs first, then polls sensors while connected. Only this loop sends commands.
@@ -492,22 +529,42 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                     self.silentSince = nil  // silence during the action doesn't count toward re-running setup
                     self.busy = !self.jobs.isEmpty
                 } else if self.connected {
+                    if self.supported.isEmpty && Date().timeIntervalSince(self.lastSupportTry) >= 15 && !(self.run.map { !$0.done } ?? false) {
+                        self.lastSupportTry = Date()
+                        await self.retrySupport()
+                    }
                     // Only the sensors pollable() picks. Unsupported PIDs are skipped so each doesn't cost a timeout every cycle.
                     var cycle: [String: Double] = [:]  // this cycle's readings, for a recording row
+                    var readings: [(sensor: Parser.Sensor, v: Double?)] = []  // applied together below, so the screen redraws once a cycle
                     let cycleStart = Date()
                     for s in Parser.sensors where self.connected && self.jobs.isEmpty && id == self.loopID && self.pollable(s.pid) {
-                        let raw = try? await self.send(Parser.pollCommand(s.pid, isCAN: self.isCAN, fast: self.fastPolling), timeout: 2)
+                        let raw = try? await self.send(Parser.pollCommand(s.pid, fast: self.fastPolling && self.kLine), timeout: 2)
                         let bytes = raw.flatMap { Parser.pidBytes($0, pid: s.pid) }
                         let v = bytes.flatMap(s.decode)
-                        self.values[s.pid] = v  // nil removes the value, so the row shows "—"
+                        readings.append((sensor: s, v: v))
                         cycle[s.pid] = v
-                        if let v { checkFlag(s, v) }
+                    }
+                    for (s, v) in readings {
+                        self.values[s.pid] = v  // nil removes the value, so the row shows "—"
+                        if let v { self.checkFlag(s, v) }
                     }
                     // A job queued mid-cycle cuts it short: its partial readings are not a row, and not silence.
                     // The next pass runs the job, or this loop has been replaced.
                     if !self.jobs.isEmpty || id != self.loopID {
                         answered = true
                     } else {
+                        // The car may not report PID 42 (module voltage). The adapter's reading (ATRV) stands in, as the sensor check does.
+                        // Not during a timed run, which polls only speed and rpm.
+                        if cycle["42"] == nil && !(self.run.map { !$0.done } ?? false) {
+                            self.values["42"] = Parser.voltage(await self.ask("ATRV", timeout: 2))
+                            self.voltageFromAdapter = true
+                            if !self.voltageFallbackLogged {
+                                self.voltageFallbackLogged = true
+                                self.addEvent("PID 42 not answered: module voltage from the adapter (ATRV); alerts use only PID 42\n")
+                            }
+                        } else if cycle["42"] != nil {
+                            self.voltageFromAdapter = false
+                        }
                         // Derived readings come only from a whole cycle, so a run or trip sample can't use a stale speed.
                         self.updateFuel(at: Date())
                         self.checkAlerts()
@@ -596,7 +653,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         if sustained("coolant", hot, for: 20), let c = coolant {
             alert("coolant", "Coolant \(Parser.format(c, digits: 0)) °C: above normal running. Check the cooling system.")
         }
-        let volts = values["42"]
+        let volts = voltageFromAdapter ? nil : values["42"]  // the adapter's reading is about 2% out, too rough for an alert: only PID 42 drives it
         let low = volts.map { Parser.chargingLow($0, rpm: values["0C"] ?? 0) } ?? false
         if sustained("charging", low, for: 20), let v = volts {
             alert("charging", "Charging low: \(Parser.format(v, digits: 1)) V with the engine running.")
@@ -729,7 +786,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             _ = await ask("ATTP" + p)
             let raw = await ask("0100", timeout: 15)
             if Parser.pidBytes(raw, pid: "00") != nil {
-                isCAN = Parser.isCAN(p)
+                setProtocol(p)
                 connected = true
                 await loadSupported()
                 status = "Connected on protocol \(p)"

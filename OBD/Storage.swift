@@ -1,7 +1,7 @@
 import Foundation
 
 // Files that survive a crash: this run's log (events and command log), the last run's log, and the last recording.
-// They sit in Caches, stay capped, and are cleaned up on launch. Each write goes to disk at once, so a crash keeps it.
+// They sit in Caches, stay capped, and are cleaned up on launch. Recording rows go to disk at once, so a crash keeps them; log lines follow within milliseconds.
 final class Storage {
     static let sessionCap = 2 * 1024 * 1024    // bytes; when the log passes this, its oldest half goes
     static let recordingCap = 8 * 1024 * 1024  // bytes; rows stop being written past this
@@ -14,7 +14,8 @@ final class Storage {
     }
 
     private let dir: URL
-    private var sessionHandle: FileHandle?  // kept open: addLog runs on every reply
+    private let io = DispatchQueue(label: "OBDScanner.log")
+    private var sessionHandle: FileHandle?  // kept open: addLog runs on every reply; only touched on `io`
     private var recordingHandle: FileHandle?
     private var recordingBytes = 0
     private(set) var previousRun = ""  // the last run's log, newest 1000 lines
@@ -44,8 +45,17 @@ final class Storage {
         recordingBytes = size(recording)
     }
 
-    // A log line, written at once. When the file passes the cap, its oldest half goes.
+    // A log line is queued and written on a background queue, so a reply never waits on the disk. One queue keeps the lines in order.
+    // shortcut: a crash in the last few milliseconds can lose the newest lines, upgrade to a synchronous write if a crash must keep them.
     func logSession(_ text: String) {
+        io.async { self.writeSession(text) }
+    }
+
+    // Waits until the queued log lines are on disk. The self-check uses it.
+    func flush() { io.sync {} }
+
+    // When the file passes the cap, its oldest half goes. Only runs on `io`, which owns sessionHandle.
+    private func writeSession(_ text: String) {
         let data = Data(text.utf8)
         guard let end = append(data, to: session, handle: &sessionHandle) else { return }
         if end + UInt64(data.count) > UInt64(Storage.sessionCap) { trimSession() }

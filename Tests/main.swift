@@ -53,6 +53,10 @@ expect(Parser.dtcs("47 01 33 00 00\r>", isCAN: false), [], "mode 03 parse ignore
 
 expect(Parser.isCAN("A6"), true, "auto-detected CAN")
 expect(Parser.isCAN("A5"), false, "auto-detected ISO 9141")
+expect(Parser.isKLine("A5"), true, "auto-detected KWP is K-line")
+expect(Parser.isKLine("A6"), false, "CAN is not K-line")
+expect(Parser.isCAN("A0"), false, "no protocol found is not CAN")
+expect(Parser.isKLine("UNABLE TO CONNECT"), false, "an adapter message is not a protocol")
 
 expect(Parser.voltage("12.4V\r>"), 12.4, "ATRV voltage")
 expect(Parser.voltage("error: No reply from adapter"), nil, "error text is not a voltage")
@@ -108,9 +112,8 @@ expect(Parser.shouldPoll("34", supported: [], liveDataOpen: true, recording: tru
 expect(Parser.shouldPoll("0C", supported: [], liveDataOpen: false, recording: false), true, "no support list: RPM polled")
 expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: false, recording: false), false, "lambda not polled on the main screen")
 expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: true, recording: false), true, "lambda polled on Live data")
-expect(Parser.pollCommand("0C", isCAN: false, fast: true), "010C1", "K-line poll expects one reply")
-expect(Parser.pollCommand("0C", isCAN: true, fast: true), "010C", "CAN poll keeps the plain request")
-expect(Parser.pollCommand("0C", isCAN: false, fast: false), "010C", "switch off keeps the plain request")
+expect(Parser.pollCommand("0C", fast: true), "010C1", "K-line poll expects one reply")
+expect(Parser.pollCommand("0C", fast: false), "010C", "switch off keeps the plain request")
 expect(Parser.shouldPoll("06", supported: ["06"], liveDataOpen: true, recording: true), false, "recording skips trims even on Live data")
 expect(Parser.shouldPoll("34", supported: ["34"], liveDataOpen: false, recording: true), true, "recording polls lambda for the CSV")
 expect(Parser.shouldPoll("0B", supported: ["0C"], liveDataOpen: true, recording: true), false, "unsupported CSV sensor is skipped")
@@ -250,7 +253,7 @@ expect(Parser.downsample(Array(0..<3), to: 4), [0, 1, 2], "short recordings are 
 expect(Parser.escapeHTML("<a href=\"x\">&</a>"), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;", "HTML text is escaped")
 expect(Parser.reportHTML(title: "T", sections: [("Codes", ["<script>"])]).contains("&lt;script&gt;"), true, "report escapes a reply")
 
-// Storage: each test gets its own folder. Writes reach disk at once, a relaunch keeps the last run, and the caps and cleanup hold.
+// Storage: each test gets its own folder. Log lines reach disk after flush(), rows at once, a relaunch keeps the last run, and the caps and cleanup hold.
 func freshFolder() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)", isDirectory: true)
 }
@@ -261,7 +264,8 @@ func onDisk(_ dir: URL, _ name: String) -> String {
 let runDir = freshFolder()
 let first = Storage(dir: runDir)
 first.logSession("first line\n")
-expect(onDisk(runDir, "session.log"), "first line\n", "a log line is on disk as soon as it is written")
+first.flush()
+expect(onDisk(runDir, "session.log"), "first line\n", "a log line is on disk once flushed")
 // No clean shutdown: `first` is never closed, and the next launch must still find its line as the previous run.
 let second = Storage(dir: runDir)
 expect(second.previousRun, "first line\n", "a relaunch keeps the earlier run")
@@ -298,6 +302,7 @@ let capDir = freshFolder()
 let capped = Storage(dir: capDir)
 let padding = String(repeating: "x", count: 1000)
 for i in 0..<2600 { capped.logSession("line \(i) " + padding + "\n") }
+capped.flush()
 let kept = onDisk(capDir, "session.log")
 expect(kept.utf8.count <= Storage.sessionCap, true, "the log stays under its cap")
 expect(kept.hasPrefix("line "), true, "trimming cuts at a line start")
