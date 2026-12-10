@@ -48,6 +48,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
+    // On while an adapter is saved, until the user taps Disconnect. Keeps the link to the saved adapter across drops and relaunches.
+    private var autoReconnect = UserDefaults.standard.string(forKey: "lastAdapter") != nil
     private var fullCheckReport: [String] = []  // kept for the HTML report; `report` is overwritten by the next Debugger action
     private var writeChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
@@ -163,16 +165,32 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func connect(_ p: CBPeripheral) {
-        if scanning { toggleScan() }
+        UserDefaults.standard.set(p.identifier.uuidString, forKey: "lastAdapter")  // the adapter to return to after a drop or a relaunch
+        autoReconnect = true
+        open(p, status: "Connecting…")
+    }
+
+    // The user's own Disconnect: no retries until they connect again.
+    func disconnect() {
+        autoReconnect = false
+        if let p = connectedPeripheral { central.cancelPeripheralConnection(p) }
+    }
+
+    // Connects to the saved adapter after a drop, when Bluetooth comes back, or at launch. A pending connect waits until the adapter is in range.
+    private func reconnectLast() {
+        guard autoReconnect, !attached, central.state == .poweredOn,
+              let id = UserDefaults.standard.string(forKey: "lastAdapter").flatMap({ UUID(uuidString: $0) }),
+              let p = central.retrievePeripherals(withIdentifiers: [id]).first else { return }
+        open(p, status: "Reconnecting to \(p.name ?? "the adapter")…")
+    }
+
+    private func open(_ p: CBPeripheral, status text: String) {
+        if scanning { central.stopScan(); scanning = false }
         connectedPeripheral = p
         attached = true
         p.delegate = self
-        status = "Connecting…"
+        status = text
         central.connect(p)
-    }
-
-    func disconnect() {
-        if let p = connectedPeripheral { central.cancelPeripheralConnection(p) }
     }
 
     // Starting again replaces the last recording. Stopping keeps its rows for sharing.
@@ -280,6 +298,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             return
         }
         status = "Scan for your adapter"
+        reconnectLast()  // Bluetooth on, or the app launched: go straight back to the saved adapter
     }
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
@@ -296,10 +315,13 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
         reset("Could not connect: \(error?.localizedDescription ?? "unknown error")")
+        // Tried again after a pause, so a refusal does not turn into a fast loop.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.reconnectLast() }
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
         reset(error.map { "Disconnected: \($0.localizedDescription)" } ?? "Disconnected")
+        reconnectLast()  // does nothing when the user asked for the disconnect
     }
 
     private func reset(_ message: String) {
