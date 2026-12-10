@@ -95,6 +95,140 @@ enum Parser {
         Sensor(pid: "03", name: "Fuel control", unit: "", decode: { b in
             b.first.map { $0 == 0 ? 0 : ($0 & 0x12 != 0 ? 2 : 1) }
         }),
+        // The rest of the numeric mode 01 PIDs, from the SAE J1979 scalings. Shown only when the car reports them.
+        Sensor(pid: "08", name: "Short-term fuel trim B2", unit: "%", decode: { b in
+            b.first.map { (Double($0) - 128) * 100 / 128 }
+        }),
+        Sensor(pid: "09", name: "Long-term fuel trim B2", unit: "%", decode: { b in
+            b.first.map { (Double($0) - 128) * 100 / 128 }
+        }),
+        Sensor(pid: "14", name: "O2 sensor B1 S1 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "16", name: "O2 sensor B1 S3 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "17", name: "O2 sensor B1 S4 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "18", name: "O2 sensor B2 S1 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "19", name: "O2 sensor B2 S2 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "1A", name: "O2 sensor B2 S3 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "1B", name: "O2 sensor B2 S4 voltage", unit: "V", decode: { b in
+            b.first.map { Double($0) / 200 }
+        }, digits: 3),
+        Sensor(pid: "22", name: "Fuel rail pressure (vacuum)", unit: "kPa", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) * 0.079 : nil
+        }),
+        Sensor(pid: "23", name: "Fuel rail pressure (direct)", unit: "kPa", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) * 10 : nil
+        }, digits: 0),
+        Sensor(pid: "59", name: "Fuel rail pressure (absolute)", unit: "kPa", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) * 10 : nil
+        }, digits: 0),
+        Sensor(pid: "24", name: "O2 sensor B1 S1 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "25", name: "O2 sensor B1 S2 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "26", name: "O2 sensor B1 S3 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "27", name: "O2 sensor B1 S4 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "28", name: "O2 sensor B2 S1 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "29", name: "O2 sensor B2 S2 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "2A", name: "O2 sensor B2 S3 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "2B", name: "O2 sensor B2 S4 lambda", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "2C", name: "Commanded EGR", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "2D", name: "EGR error", unit: "%", decode: { b in
+            b.first.map { (Double($0) - 128) * 100 / 128 }
+        }),
+        Sensor(pid: "2E", name: "Commanded evap purge", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "32", name: "Evap system vapor pressure", unit: "Pa", decode: { b in
+            b.count >= 2 ? Double(Int16(bitPattern: UInt16(b[0]) << 8 | UInt16(b[1]))) / 4 : nil
+        }, digits: 0),
+        Sensor(pid: "3C", name: "Catalyst temp B1 S1", unit: "°C", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 10 - 40 : nil
+        }, digits: 0),
+        Sensor(pid: "3D", name: "Catalyst temp B2 S1", unit: "°C", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 10 - 40 : nil
+        }, digits: 0),
+        Sensor(pid: "3E", name: "Catalyst temp B1 S2", unit: "°C", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 10 - 40 : nil
+        }, digits: 0),
+        Sensor(pid: "3F", name: "Catalyst temp B2 S2", unit: "°C", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 10 - 40 : nil
+        }, digits: 0),
+        Sensor(pid: "44", name: "Commanded equivalence ratio", unit: "", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) / 32768 : nil
+        }, digits: 3),
+        Sensor(pid: "45", name: "Relative throttle position", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "47", name: "Absolute throttle position B", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "48", name: "Absolute throttle position C", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "4A", name: "Accelerator pedal E", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "4B", name: "Accelerator pedal F", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "4C", name: "Commanded throttle actuator", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "4D", name: "Time with MIL on", unit: "min", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) : nil
+        }, digits: 0),
+        Sensor(pid: "4E", name: "Time since codes cleared", unit: "min", decode: { b in
+            b.count >= 2 ? Double((Int(b[0]) << 8) | Int(b[1])) : nil
+        }, digits: 0),
+        Sensor(pid: "52", name: "Ethanol fuel", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "5A", name: "Relative accelerator pedal", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "5B", name: "Hybrid battery life left", unit: "%", decode: { b in
+            b.first.map { Double($0) * 100 / 255 }
+        }),
+        Sensor(pid: "5D", name: "Fuel injection timing", unit: "°", decode: { b in
+            b.count >= 2 ? (Double((Int(b[0]) << 8) | Int(b[1])) - 26880) / 128 : nil
+        }),
+        // Status codes rather than readings: the label beside the number says what they mean (see Parser.note).
+        Sensor(pid: "13", name: "O2 sensors present", unit: "", decode: { b in
+            b.first.map { Double($0) }
+        }, digits: 0),
+        Sensor(pid: "1C", name: "OBD standard", unit: "", decode: { b in
+            b.first.map { Double($0) }
+        }, digits: 0),
+        Sensor(pid: "51", name: "Fuel type", unit: "", decode: { b in
+            b.first.map { Double($0) }
+        }, digits: 0),
     ]
 
     // The sensors shown on the main screen; the rest are on the Live data screen.
@@ -104,8 +238,8 @@ enum Parser {
     static let csvHeader = "time_s,rpm,speed_kmh,map_kpa,iat_c,lambda,mark"
     static let csvPIDs = ["0C", "0D", "0B", "0F", "34"]
 
-    // Airflow and the car's fuel rate are polled whenever the car reports them, so the trip keeps counting.
-    static let fuelPIDs: Set<String> = ["10", "5E"]
+    // Airflow, the car's fuel rate and manifold pressure (for the speed-density estimate) are polled whenever the car reports them, so the trip keeps counting.
+    static let fuelPIDs: Set<String> = ["10", "5E", "0B"]
 
     // Which PIDs a poll cycle asks for. Support list unknown: dashboard only. Known: only what the car reports,
     // plus the open Live data screen and the fuel PIDs. While recording, only the CSV sensors, the dashboard, fuel control and the fuel PIDs, so the rows stay fast.
@@ -136,6 +270,14 @@ enum Parser {
         if let rate { return (rate, true) }
         if let maf = airflow { return (maf * 3600 / (14.7 * 745), false) }
         return nil
+    }
+
+    // Air mass per second, in grams, for an engine with no airflow sensor: manifold pressure (kPa), rpm, intake temperature (°C).
+    // litres defaults to the RSX's 1998 cc. Nil with the engine off.
+    // shortcut: volumetric efficiency is a fixed 0.85, not measured, so the air can be well off; upgrade by scaling it to a fill-up.
+    static func speedDensityAirflow(map: Double, iat: Double, rpm: Double, litres: Double = 1.998, ve: Double = 0.85) -> Double? {
+        guard rpm > 0 else { return nil }
+        return ve * map * litres * rpm / 120 / (287 * (iat + 273.15)) * 1000
     }
 
     // Litres per 100 km at this speed. Nil while stopped or nearly so: a per-km figure means nothing there.
@@ -275,9 +417,28 @@ enum Parser {
         case "03": return v == 0 ? "Engine off" : (v == 2 ? "Closed loop" : "Open loop")
         case "34": return v < 0.97 ? "Rich" : (v > 1.03 ? "Lean" : "Stoich")
         case "15": return v > 0.45 ? "Rich" : "Lean"
+        case "13":
+            let bits = Int(v)
+            let on = (0..<8).filter { (bits >> $0) & 1 == 1 }.map { "B\($0 < 4 ? 1 : 2)S\($0 % 4 + 1)" }
+            return on.isEmpty ? "None reported" : on.joined(separator: ", ")
+        case "1C": return obdStandards[Int(v)] ?? "Code \(Int(v))"
+        case "51": return fuelTypes[Int(v)] ?? "Code \(Int(v))"
         default: return nil
         }
     }
+
+    // PIDs whose number is hidden in the app: the label from note() is the reading.
+    static let labelOnly: Set<String> = ["03", "13", "1C", "51"]
+
+    // SAE J1979 code tables for PIDs 1C (OBD standard) and 51 (fuel type).
+    static let obdStandards: [Int: String] = [
+        1: "OBD-II (CARB)", 2: "OBD (EPA)", 3: "OBD and OBD-II", 4: "OBD-I", 5: "Not OBD compliant",
+        6: "EOBD", 7: "EOBD and OBD-II", 8: "EOBD and OBD", 9: "EOBD, OBD and OBD-II", 10: "JOBD",
+        11: "JOBD and OBD-II", 12: "JOBD and EOBD", 13: "JOBD, EOBD and OBD-II",
+    ]
+    static let fuelTypes: [Int: String] = [
+        1: "Gasoline", 2: "Methanol", 3: "Ethanol", 4: "Diesel", 5: "LPG", 6: "CNG", 7: "Propane", 8: "Electric",
+    ]
 
     // Splits a raw reply into lines of tokens; drops the '>' prompt, CR, LF and NUL.
     static func lines(_ raw: String) -> [[String]] {
@@ -324,28 +485,32 @@ enum Parser {
         return system + digits.joined()
     }
 
-    // Decodes a mode 03 (stored, answered 43) or 07 (pending, answered 47) reply; pass the reply byte that matches the request.
-    // CAN replies have a count byte after it, multi-frame CAN arrives as "0: 43 ..." then "1: ..." lines, and legacy replies pad with 00 00.
-    static func dtcs(_ raw: String, isCAN: Bool, reply: String = "43") -> [String] {
-        var messages: [[UInt8]] = []
+    // The data bytes of each message that starts with `reply`. Multi-frame CAN arrives as "0: 43 ..." then "1: ..." lines, joined here.
+    static func messages(_ raw: String, reply: String) -> [[UInt8]] {
+        var out: [[UInt8]] = []
         for line in lines(raw) {
             var t = line
             if let marker = t.first, marker.hasSuffix(":") {
                 t.removeFirst()
                 if marker == "0:" {
                     guard t.first == reply else { continue }
-                    messages.append(hexBytes(Array(t.dropFirst())))
-                } else if !messages.isEmpty {
-                    messages[messages.count - 1] += hexBytes(t)
+                    out.append(hexBytes(Array(t.dropFirst())))
+                } else if !out.isEmpty {
+                    out[out.count - 1] += hexBytes(t)
                 }
             } else if t.first == reply {
-                messages.append(hexBytes(Array(t.dropFirst())))
+                out.append(hexBytes(Array(t.dropFirst())))
             }
         }
+        return out
+    }
 
+    // Decodes a mode 03 (stored, answered 43) or 07 (pending, answered 47) reply; pass the reply byte that matches the request.
+    // CAN replies have a count byte after it, multi-frame CAN arrives as "0: 43 ..." then "1: ..." lines, and legacy replies pad with 00 00.
+    static func dtcs(_ raw: String, isCAN: Bool, reply: String = "43") -> [String] {
         var seen = Set<String>()
         var codes: [String] = []
-        for var m in messages {
+        for var m in messages(raw, reply: reply) {
             if isCAN, !m.isEmpty { m.removeFirst() }
             for i in stride(from: 0, to: m.count - 1, by: 2) where m[i] != 0 || m[i + 1] != 0 {
                 let code = dtcCode(m[i], m[i + 1])
@@ -354,6 +519,79 @@ enum Parser {
         }
         return codes
     }
+
+    // Codes from a UDS mode 19 02 reply: 3 DTC bytes and a status byte per record, after 59 02 and the availability byte.
+    // Nil when the module gave no positive reply (a 7F 19 refusal, or silence).
+    static func udsDTCs(_ raw: String) -> [String]? {
+        let msgs = messages(raw, reply: "59")
+        guard !msgs.isEmpty else { return nil }
+        var codes: [String] = []
+        for m in msgs {
+            var i = 2
+            while i + 3 < m.count {
+                if m[i] != 0 || m[i + 1] != 0 || m[i + 2] != 0 {
+                    let code = dtcCode(m[i], m[i + 1]) + String(format: "-%02X status %02X", Int(m[i + 2]), Int(m[i + 3]))
+                    if !codes.contains(code) { codes.append(code) }
+                }
+                i += 4
+            }
+        }
+        return codes
+    }
+
+    // The ID of one monitor line and the bytes after it: 11-bit "7E8", 29-bit "18DAF110", or a 29-bit ID printed as four byte tokens "18 DA F1 10" (JHF0).
+    static func frameID(_ line: [String]) -> (id: String, data: ArraySlice<String>)? {
+        guard let first = line.first else { return nil }
+        if first.count == 3 || first.count == 8, first.allSatisfy({ $0.isHexDigit }) {
+            return (first.uppercased(), line.dropFirst())
+        }
+        if line.count > 4, line.prefix(4).allSatisfy({ t in t.count == 2 && t.allSatisfy { $0.isHexDigit } }) {
+            return (line.prefix(4).joined().uppercased(), line.dropFirst(4))
+        }
+        return nil
+    }
+
+    // Frames from ATMA with headers on: "7E8 06 41 0C 1A F8 00 00 00" per line. Counts per ID, busiest first.
+    static func frameCounts(_ raw: String) -> [(id: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for line in lines(raw) {
+            guard let f = frameID(line) else { continue }
+            counts[f.id, default: 0] += 1
+        }
+        return counts.map { (id: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
+    }
+
+    struct J1939Frame { let pgn: Int; let source: Int; let data: [UInt8] }
+
+    // Frames from ATMA with protocol A (J1939), headers on, ATJHF0: the 29-bit ID as four bytes, then the data bytes.
+    // shortcut: does not join multi-packet messages (a DM1 with two or more codes); upgrade when such a DM1 must be read in full.
+    static func j1939Frames(_ raw: String) -> [J1939Frame] {
+        lines(raw).compactMap { line in
+            guard let f = frameID(line), f.id.count == 8, let v = UInt32(f.id, radix: 16) else { return nil }
+            let pf = Int((v >> 16) & 0xFF), ps = Int((v >> 8) & 0xFF)
+            let pgn = Int((v >> 24) & 1) << 16 | pf << 8 | (pf >= 240 ? ps : 0)  // PDU2 (240 and up) includes the group extension
+            return J1939Frame(pgn: pgn, source: Int(v & 0xFF), data: hexBytes(Array(f.data)))
+        }
+    }
+
+    // DM1 (PGN 65226): two lamp bytes, then 4 bytes per active code: SPN (19 bits), FMI (5 bits), occurrence count (7 bits).
+    // An empty slot (SPN 0, or all FF) is skipped. Numbers only: the names for SPNs and FMIs are not in the app.
+    static func dm1Codes(_ data: [UInt8]) -> [String] {
+        var out: [String] = []
+        var i = 2
+        while i + 3 < data.count {
+            let rec = data[i..<i + 4]
+            let spn = Int(data[i]) | Int(data[i + 1]) << 8 | Int(data[i + 2] >> 5) << 16
+            if spn != 0 && !rec.allSatisfy({ $0 == 0xFF }) {
+                out.append("SPN \(spn) FMI \(data[i + 2] & 0x1F) count \(data[i + 3] & 0x7F)")
+            }
+            i += 4
+        }
+        return out
+    }
+
+    // Mode 04 answers "44" when the car accepted the clear; NO DATA or an error means it did not.
+    static func isClearOK(_ raw: String) -> Bool { lines(raw).contains { $0.first == "44" } }
 
     // Keeps only the last `keep` lines, so the debugger log stays bounded during a long session.
     static func trimmed(_ log: String, keep: Int) -> String {

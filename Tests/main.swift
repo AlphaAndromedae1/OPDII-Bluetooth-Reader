@@ -233,6 +233,51 @@ expect(Parser.vin("NO DATA\r>") == nil, true, "no VIN reply")
 expect(Parser.note("03", 0), "Engine off", "engine off is labelled")
 expect(Parser.sensors.first { $0.pid == "03" }?.decode([0]) ?? -1, 0, "engine off decodes to 0")
 
+// Sensors added for the rest of mode 01, scaled from SAE J1979.
+expect(decode("14", [0xC8]), 1.0, "O2 voltage 200/200 is 1 V")
+expect(decode("3C", [0x02, 0x58]), 20.0, "catalyst 600/10 - 40 is 20 C")
+expect(decode("23", [0x00, 0x64]), 1000.0, "direct fuel rail 100 x 10 kPa")
+expect(decode("2D", [0x80]), 0.0, "EGR error centre is 0")
+expect(decode("32", [0xFF, 0xFC]), -1.0, "evap pressure is signed: -4 / 4 Pa")
+expect(decode("5D", [0x69, 0x00]), 0.0, "injection timing centre is 0")
+expect(decode("24", [0x80, 0x00]), 1.0, "wide-range lambda 0x8000 is 1.0")
+// Code-only PIDs: the note says what the code means.
+expect(Parser.note("13", 3), "B1S1, B1S2", "O2 sensors present: bank 1 sensors 1 and 2")
+expect(Parser.note("13", 0), "None reported", "no O2 sensors reported")
+expect(Parser.note("1C", 3), "OBD and OBD-II", "OBD standard code 3")
+expect(Parser.note("51", 1), "Gasoline", "fuel type code 1")
+// Clear codes: only a 44 reply counts as cleared.
+expect(Parser.isClearOK("44\r>"), true, "clear confirmed")
+expect(Parser.isClearOK("NO DATA\r>"), false, "clear not confirmed")
+// Each PID is listed once, and the label-only PIDs are real sensors.
+let sensorPIDs = Parser.sensors.map { $0.pid }
+expect(Set(sensorPIDs).count, sensorPIDs.count, "no PID listed twice")
+expect(Parser.labelOnly.isSubset(of: Set(sensorPIDs)), true, "label-only PIDs are sensors")
+
+// Fuel on the RSX: airflow from manifold pressure, rpm and intake temperature, since it has no airflow sensor.
+expect(Parser.speedDensityAirflow(map: 35, iat: 35, rpm: 800).map { Parser.format($0, digits: 2) }, "4.48", "speed-density airflow at idle")
+expect(Parser.speedDensityAirflow(map: 35, iat: 35, rpm: 0) == nil, true, "no airflow estimate with the engine off")
+// Other modules: UDS 19 02 codes, with multi-frame replies joined; a refusal gives no codes.
+expect(Parser.udsDTCs("59 02 FF 01 33 11 09\r>"), ["P0133-11 status 09"], "UDS code with status")
+expect(Parser.udsDTCs("0: 59 02 FF 01 33 11 09\r1: 01 44 22 04\r>"), ["P0133-11 status 09", "P0144-22 status 04"], "UDS codes across two frames")
+expect(Parser.udsDTCs("7F 19 12\r>") == nil, true, "UDS refusal gives no codes")
+// CAN watch: frames counted per ID, busiest first.
+expect(Parser.frameCounts("7E8 06 41 0C\r7E8 04 41 0D\r7E0 02 01 00\r>").first?.id, "7E8", "busiest ID first")
+expect(Parser.frameCounts("7E8 06 41 0C\r7E8 04 41 0D\r7E0 02 01 00\r>").first?.count, 2, "frames counted per ID")
+expect(Parser.frameCounts("NO DATA\r>").isEmpty, true, "no frames from NO DATA")
+// J1939: PGN from the 29-bit ID (65226 is DM1, 65265 needs the group extension), and a DM1 record as SPN, FMI and count.
+expect(Parser.j1939Frames("18FECA00 01 02 03 04 05 06 07 08\r>").first?.pgn, 65226, "DM1 PGN from its ID")
+expect(Parser.j1939Frames("18FECA00 01 02 03 04 05 06 07 08\r>").first?.source, 0, "source address is the low byte")
+expect(Parser.j1939Frames("18FEF100 00 00 00 00 00 00 00 00\r>").first?.pgn, 65265, "PDU2 PGN keeps the group extension")
+expect(Parser.dm1Codes([0x00, 0x00, 0x34, 0x12, 0xA4, 0x02]), ["SPN 332340 FMI 4 count 2"], "DM1 record")
+expect(Parser.dm1Codes([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).isEmpty, true, "DM1 SPN 0 is an empty slot, not a code")
+expect(Parser.dm1Codes([0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF]).isEmpty, true, "DM1 all-FF slot is skipped")
+// JHF0 prints the 29-bit ID as four byte tokens; a 29-bit CAN header counts the same spaced or not.
+expect(Parser.j1939Frames("18 FE CA 00 01 02 03 04 05 06 07 08\r>").first?.pgn, 65226, "JHF0 four-byte ID gives the PGN")
+expect(Parser.j1939Frames("18 FE CA 00 01 02 03 04 05 06 07 08\r>").first?.data.count, 8, "data bytes follow the four ID bytes")
+expect(Parser.frameCounts("18 DA F1 10 06 62\r18DAF110 06 62\r>").first?.id, "18DAF110", "29-bit header under one ID")
+expect(Parser.frameCounts("18 DA F1 10 06 62\r18DAF110 06 62\r>").first?.count, 2, "29-bit header frames counted together")
+
 // Display rounding: to the sensor's decimal places, without trailing zeros.
 expect(Parser.format(49.8039, digits: 1), "49.8", "engine load rounds to one decimal")
 expect(Parser.format(86, digits: 0), "86", "whole numbers keep no decimals")

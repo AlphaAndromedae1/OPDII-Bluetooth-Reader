@@ -15,6 +15,7 @@ struct ExportText: Transferable {
 struct DebugView: View {
     @EnvironmentObject private var obd: OBDLink
     @State private var command = ""
+    @State private var moduleAddress = ""
 
     private var trimmed: String { command.trimmingCharacters(in: .whitespaces) }
     private var canSend: Bool { obd.attached && !obd.busy && !trimmed.isEmpty }
@@ -47,6 +48,33 @@ struct DebugView: View {
             Section("Polling") {
                 Toggle("Faster polling on K-line", isOn: $obd.fastPolling)
                 Text("Each sensor request expects one reply, so the adapter moves on when it arrives instead of waiting out its timer. The adapter still waits about 59 ms before each request. Turn it off to compare two recordings. The events log shows the mode at connect.")
+                    .font(.footnote)
+            }
+
+            Section("Adapter tests") {
+                Button("Run adapter tests") { obd.runAdapterTests() }
+                    .disabled(!obd.attached || obd.busy)
+                Text("Reads what the adapter says about itself (AT@1, ATPPS, ATRV three times), sends a two-PID request to check K-line support, and times 010C with and without the one-reply digit, ten each. Run it with the engine running so the car answers. Results show under Result and in the events log. Read only: the receive filter is restored at the end.")
+                    .font(.footnote)
+            }
+
+            Section("Other module (read only)") {
+                TextField("Request address, e.g. 7B0", text: $moduleAddress)
+                    .font(.system(.body, design: .monospaced))
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                Button("Read stored codes (UDS 19 02)") { obd.readModule(moduleAddress) }
+                    .disabled(!obd.attached || obd.busy || moduleAddress.isEmpty)
+                Text("Asks the module at the address you type for its stored codes. Its reply address is that address + 8. The adapter's setup runs again afterwards. The app has no module addresses built in: use the one for your module.")
+                    .font(.footnote)
+            }
+
+            Section("Bus listen (read only)") {
+                Button("Watch CAN frames for 10 s") { obd.watchCAN() }
+                    .disabled(!obd.attached || obd.busy)
+                Button("Listen for J1939 for 10 s") { obd.listenJ1939() }
+                    .disabled(!obd.attached || obd.busy)
+                Text("Counts the frames the adapter hears, per ID, and sends nothing to the car. J1939 is the truck and bus protocol; a car that does not use it stays silent. The adapter's setup runs again afterwards.")
                     .font(.footnote)
             }
 

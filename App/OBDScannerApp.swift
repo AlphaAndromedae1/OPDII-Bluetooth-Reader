@@ -13,6 +13,7 @@ struct OBDScannerApp: App {
 
 struct ContentView: View {
     @EnvironmentObject private var obd: OBDLink
+    @State private var confirmClear = false
 
     var body: some View {
         NavigationStack {
@@ -48,11 +49,17 @@ struct ContentView: View {
                     Section("Trouble codes") {
                         Button("Read stored codes") { obd.request("03") }
                         Button("Read pending codes") { obd.request("07") }
+                        Button("Clear codes…", role: .destructive) { confirmClear = true }
                         if !obd.dtcStatus.isEmpty {
                             Text(obd.dtcStatus).foregroundStyle(.secondary)
                         }
                         ForEach(obd.dtcs, id: \.self) { code in
                             Text(code).font(.system(.body, design: .monospaced))
+                        }
+                        // Captured when a new code first showed: the car's freeze frame, and the live values when the app noticed.
+                        if let latest = obd.captures.last {
+                            Text(latest).font(.footnote)
+                            NavigationLink("All captures (\(obd.captures.count))") { CapturesView() }
                         }
                         Button("Check readiness and warning light") { obd.runReadiness() }
                         if let r = obd.readiness {
@@ -81,6 +88,24 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("OBD Scanner")
+            .confirmationDialog("Clear all codes? This also resets emissions readiness and the freeze frame.",
+                                isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear codes", role: .destructive) { obd.request("04") }
+            }
         }
+    }
+}
+
+// Every capture this session, newest first. The index is the ID: two captures can read the same.
+struct CapturesView: View {
+    @EnvironmentObject private var obd: OBDLink
+
+    var body: some View {
+        List {
+            ForEach(Array(obd.captures.reversed().enumerated()), id: \.offset) { _, line in
+                Text(line).font(.footnote)
+            }
+        }
+        .navigationTitle("Captures")
     }
 }

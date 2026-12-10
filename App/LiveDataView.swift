@@ -17,9 +17,9 @@ struct SensorRow: View {
                     ? Parser.format(v, digits: sensor.digits)
                     : "\(Parser.format(v, digits: sensor.digits)) \(sensor.unit)"
                 let bad = Parser.outOfRange(sensor.pid, v, closedLoop: obd.values["03"] == 2, generic: obd.genericLimits, warm: obd.engineWarm)
-                // Fuel control shows its label only: the number is just the code.
+                // Code-only PIDs (fuel control, O2 sensors present, OBD standard, fuel type) show their label only: the number is just the code.
                 // The words matter as much as the red: colour alone is missed by colour-blind users and VoiceOver.
-                let parts = [sensor.pid == "03" ? nil : number, Parser.note(sensor.pid, v), bad ? "Out of range" : nil].compactMap { $0 }
+                let parts = [Parser.labelOnly.contains(sensor.pid) ? nil : number, Parser.note(sensor.pid, v), bad ? "Out of range" : nil].compactMap { $0 }
                 Text(parts.joined(separator: " · ")).foregroundStyle(bad ? Color.red : Color.primary)
             } else {
                 Text("—")
@@ -48,7 +48,7 @@ struct LiveDataView: View {
     }
     private var flowText: String {
         guard let lph = obd.fuelLph else { return noFuelText }
-        return "\(Parser.format(lph, digits: 2)) L/h" + (obd.fuelMeasured ? "" : " (estimated from airflow)")
+        return "\(Parser.format(lph, digits: 2)) L/h" + (obd.fuelMeasured ? "" : " (estimated)")
     }
     private var nowText: String {
         guard let lph = obd.fuelLph else { return noFuelText }
@@ -138,7 +138,7 @@ struct LiveDataView: View {
                 LabeledContent("Trip", value: tripText)
                 LabeledContent("Average", value: averageText)
                 Button("Reset trip") { obd.resetTrip() }
-                Text("Fuel flow is the car's own rate when it reports one. Otherwise it is estimated from airflow at 14.7:1 and 745 g per litre of petrol, which reads low when the engine runs rich. The trip counts while the app is connected; a gap over 5 s adds nothing.")
+                Text("Fuel flow is the car's own rate when it reports one. Otherwise it is estimated: from the airflow sensor, or on the RSX from manifold pressure, rpm and intake temperature for a 2.0 L engine at a fixed 85% efficiency. Either way it assumes 14.7:1 and 745 g per litre of petrol, so it can be well off. The trip counts while the app is connected; a gap over 5 s adds nothing.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

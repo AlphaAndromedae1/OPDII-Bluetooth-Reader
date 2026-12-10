@@ -61,12 +61,17 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var voltageFallbackLogged = false  // the first ATRV fallback of a connection is logged once
     private var jobs: [(name: String, run: () async -> Void)] = []  // queued actions; the loop runs them in order, between polls
     private var buffer = ""
+    private var monitoring = false  // a monitor (ATMA) is streaming frames: kept out of the log, which they would fill
     private var matcher = ReplyMatcher()  // timed-out commands whose replies may still come
     private var loopID = 0  // each start of the poll loop takes a new number; an older loop stops
     @Published private(set) var engineWarm = false  // coolant has reached 80 °C this connection; cold-engine limits wait until then
     @Published private(set) var fuelLph: Double?  // fuel flow now, litres an hour: the car's own rate, or estimated from airflow
     @Published private(set) var fuelMeasured = false  // true when the car reports its own rate
     @Published private(set) var trip = Parser.Trip()  // fuel and distance since the last reset; kept across reconnects
+    @Published private(set) var captures: [String] = []  // a new code's freeze frame and live values, kept across reconnects
+    private var seenCodes: Set<String> = []  // codes already captured since the last clear: a reconnect does not capture them again
+    private var lastCodeCheck = Date.distantPast  // when the codes were last checked while connected
+    private var codeChecks = 0  // checks run on this connection: the first one reports codes already stored
     private var lastFuelTick: Date?  // when the trip last counted; nil after a gap, so the gap adds nothing
     @Published private(set) var run: Parser.TimedRun?  // a timed run armed or in progress, or the last one finished; nil when none
     private var completion: ((Result<String, Error>) -> Void)?
@@ -230,7 +235,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         addEvent("\(s.name) \(bad ? "out of range" : "back in range"): \(Parser.format(v, digits: s.digits)) \(s.unit) (\(genericLimits ? "generic" : "RSX") limits)\n")
     }
 
-    // mode "03" stored codes, "07" pending codes. Clearing codes is a write to the car, so the app doesn't do it.
+    // mode "03" stored codes, "07" pending codes, "04" clear codes. Clearing is a write to the car; the UI asks first.
     func request(_ mode: String) {
         dtcStatus = "Working…"
         queue("DTC request \(mode)") { await self.runDTC(mode) }
@@ -241,8 +246,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func runReadiness() { queue("readiness") { await self.readinessRead() } }
     func runFreezeFrame() { queue("freeze frame") { await self.freezeFrameRead() } }
     func runMonitors() { queue("monitor tests") { await self.monitorRead() } }
+    func runAdapterTests() { queue("adapter tests") { await self.adapterTests() } }
     func runSensorCheck() { queue("sensor check") { await self.sensorCheck() } }
     func sendRaw(_ cmd: String) { queue("command \(cmd)") { await self.rawCommand(cmd) } }
+    func readModule(_ address: String) { queue("module codes \(address)") { await self.moduleRead(address) } }
+    func watchCAN() { queue("CAN watch") { await self.canWatch() } }
+    func listenJ1939() { queue("J1939 listen") { await self.j1939Listen() } }
 
     // Actions run in order, one at a time, on the polling loop. A second tap queues behind the first instead of replacing it.
     // The name goes to the events log, so a gap in the recording can be matched to the action that caused it.
@@ -319,6 +328,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         badSince = [:]  // an alert condition from before the drop must not carry over and fire on reconnect
         dtcs = []
         dtcStatus = ""
+        codeChecks = 0  // the next check is the first on the new connection
+        monitoring = false
         fullCheckReport = []  // these belong to the car just disconnected
         readiness = nil
         readinessNote = ""
@@ -390,9 +401,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard let data = c.value else { return }
         // Not String(data:encoding:.ascii): one stray byte from a clone would drop the chunk holding '>'.
         let text = String(decoding: data, as: UTF8.self)
-        addLog(text)
+        if !monitoring { addLog(text) }
         buffer += text
-        guard buffer.contains(">") else { return }
+        guard text.contains(">") else { return }  // the buffer never holds an earlier '>': each one resets it
+        monitoring = false  // the monitor's prompt ends its frames: the replies that follow are logged again
         let reply = buffer
         buffer = ""
         if matcher.answer() { finish(.success(reply)) }
@@ -475,6 +487,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             let dpn = try await send("ATDPN", timeout: 3)
             setProtocol(dpn)
             connected = true
+            lastCodeCheck = Date()  // the first code check comes a minute later, once the readings are in
             if Parser.pidBytes(reply, pid: "00") != nil {
                 await loadSupported()
                 status = "Connected"
@@ -532,6 +545,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                     if self.supported.isEmpty && Date().timeIntervalSince(self.lastSupportTry) >= 15 && !(self.run.map { !$0.done } ?? false) {
                         self.lastSupportTry = Date()
                         await self.retrySupport()
+                    }
+                    // Stored and pending codes once a minute, not while recording or a timed run, so a new code is captured.
+                    if !self.recording && !(self.run.map { !$0.done } ?? false) && Date().timeIntervalSince(self.lastCodeCheck) >= 60 {
+                        self.lastCodeCheck = Date()
+                        await self.codeCheck()
                     }
                     // Only the sensors pollable() picks. Unsupported PIDs are skipped so each doesn't cost a timeout every cycle.
                     var cycle: [String: Double] = [:]  // this cycle's readings, for a recording row
@@ -605,7 +623,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     // Fuel flow for this cycle, and the trip total. The trip counts only when speed and a flow reading both came in.
     private func updateFuel(at now: Date) {
-        let flow = Parser.fuelFlow(rate: values["5E"], airflow: values["10"])
+        var air = values["10"]
+        // No airflow sensor (the RSX): estimate it from manifold pressure, rpm and intake temperature. Other cars' engine size is unknown, so they get none.
+        if air == nil, !genericLimits, let map = values["0B"], let iat = values["0F"], let rpm = values["0C"] {
+            air = Parser.speedDensityAirflow(map: map, iat: iat, rpm: rpm)
+        }
+        let flow = Parser.fuelFlow(rate: values["5E"], airflow: air)
         fuelLph = flow?.lph
         fuelMeasured = flow?.measured ?? false
         guard let f = flow, let kmh = values["0D"] else { lastFuelTick = nil; return }
@@ -703,11 +726,26 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private func runDTC(_ mode: String) async {
         do {
             let raw = try await send(mode, timeout: 6)
-            let pending = mode == "07"
-            dtcs = Parser.dtcs(raw, isCAN: isCAN, reply: pending ? "47" : "43")
-            let kind = pending ? "pending" : "stored"
-            // No codes and no answer are different: say why when the car gave no reply.
-            dtcStatus = dtcs.isEmpty ? (Parser.hint(raw) ?? "No \(kind) codes") : "\(dtcs.count) \(kind) code(s)"
+            if mode == "04" {
+                if Parser.isClearOK(raw) {
+                    dtcs = []
+                    readiness = nil  // clearing resets the monitors and the freeze frame, so the old values are stale
+                    readinessNote = ""
+                    freezeFrame = []
+                    seenCodes = []  // a code that comes back after a clear is captured again
+                    dtcStatus = "Codes cleared"
+                } else {
+                    // Not confirmed: the codes may still be there, so keep them on screen.
+                    dtcStatus = Parser.hint(raw) ?? "Car did not confirm the clear"
+                }
+                addEvent("Clear codes: \(dtcStatus)\n")
+            } else {
+                let pending = mode == "07"
+                dtcs = Parser.dtcs(raw, isCAN: isCAN, reply: pending ? "47" : "43")
+                let kind = pending ? "pending" : "stored"
+                // No codes and no answer are different: say why when the car gave no reply.
+                dtcStatus = dtcs.isEmpty ? (Parser.hint(raw) ?? "No \(kind) codes") : "\(dtcs.count) \(kind) code(s)"
+            }
         } catch {
             dtcStatus = "Error: \(error.localizedDescription)"
         }
@@ -767,7 +805,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             }
             let raw = await ask("01" + s.pid, timeout: 2)
             if let bytes = Parser.pidBytes(raw, pid: s.pid), let value = s.decode(bytes) {
-                report.append("\(s.name): \(Parser.format(value, digits: s.digits)) \(s.unit)")
+                report.append("\(s.name): \(Parser.format(value, digits: s.digits)) \(s.unit)" + (Parser.note(s.pid, value).map { " (\($0))" } ?? ""))
             } else {
                 report.append("\(s.name): " + (Parser.hint(raw) ?? Parser.text(raw)))
             }
@@ -799,6 +837,182 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard attached else { report[0] = "Sweep stopped: link dropped"; return }
         _ = await ask("ATSP0")
         report[0] = "Sweep done: no protocol answered. Ignition on? Wiring? Auto protocol restored."
+    }
+
+    // Adapter checks from the ELM327 datasheet. Reads only; the receive filter is restored at the end.
+    // Timing needs the engine running. NO DATA is still an answer, and a timeout shows as 2000 ms.
+    @MainActor
+    private func adapterTests() async {
+        report = ["Adapter tests running…"]
+        var lines: [String] = []
+        for cmd in ["AT@1", "ATPPS", "ATCRA 7E8"] {
+            let reply = await ask(cmd)
+            lines.append("\(cmd): " + String(Parser.text(reply).prefix(120)))  // ATPPS prints a long table; the first part is enough
+        }
+        for _ in 0..<3 {
+            let raw = await ask("ATRV")
+            lines.append("ATRV: " + (Parser.voltage(raw).map { String(format: "%.2f V", $0) } ?? Parser.text(raw)))
+        }
+        let multi = await ask("010C0D")
+        lines.append("Two PIDs in one request, 010C0D: " + String(Parser.text(multi).prefix(120)))
+        for cmd in ["010C", "010C1"] {
+            var ms: [Double] = []
+            for _ in 0..<10 {
+                let t0 = Date()
+                _ = await ask(cmd, timeout: 2)
+                ms.append(Date().timeIntervalSince(t0) * 1000)
+            }
+            lines.append("\(cmd), 10 requests: average \(Parser.format(ms.reduce(0, +) / 10, digits: 0)) ms, fastest \(Parser.format(ms.min() ?? 0, digits: 0)) ms, slowest \(Parser.format(ms.max() ?? 0, digits: 0)) ms")
+        }
+        let restored = await ask("ATCRA")
+        lines.append("ATCRA (filter restored): " + String(Parser.text(restored).prefix(120)))
+        guard attached else { report = ["Adapter tests stopped: link dropped"]; return }
+        report = ["Adapter tests done"] + lines
+        addEvent("Adapter tests: " + lines.joined(separator: "; ") + "\n")
+    }
+
+    // Mode 19 02 on one module, read only. The request goes to the address typed in; the reply filter is that address + 8, the usual pattern.
+    // initAdapter runs at the end, so the header and filter go back to the car's own address before any poll.
+    @MainActor
+    private func moduleRead(_ address: String) async {
+        // ATCRA filters CAN IDs only: over K-line or another protocol the module can't answer this request.
+        guard isCAN else {
+            report = ["Module read is for CAN cars. This car's protocol is not CAN, so no module can answer this request."]
+            return
+        }
+        let hdr = address.uppercased().trimmingCharacters(in: .whitespaces)
+        guard hdr.count == 3, hdr.allSatisfy({ $0.isHexDigit }), let req = Int(hdr, radix: 16), req <= 0x7F7 else {
+            report = ["Enter the module's request address: 3 hex digits from 000 to 7F7, such as 7B0."]
+            return
+        }
+        report = ["Reading module \(hdr)…"]
+        _ = await ask("ATSH" + hdr)
+        _ = await ask("ATCRA" + String(format: "%03X", req + 8))
+        let raw = await ask("1902FF", timeout: 8)
+        await initAdapter()
+        guard attached else { report = ["Module read stopped: link dropped"]; return }
+        guard let codes = Parser.udsDTCs(raw) else {
+            report = ["Module \(hdr): no positive reply. " + (Parser.hint(raw) ?? Parser.text(raw))]
+            addEvent("Module \(hdr): no positive reply\n")
+            return
+        }
+        let summary = codes.isEmpty ? "no codes" : "\(codes.count) code(s)"
+        report = ["Module \(hdr): \(summary)"] + codes
+        addEvent("Module \(hdr): \(codes.isEmpty ? summary : codes.joined(separator: ", "))\n")
+    }
+
+    // Runs the adapter's monitor (ATMA) for up to 10 s and returns the frames it heard. BUFFER FULL ends it early, and then the reply holds the frames.
+    // At the timeout the monitor is still running: the frames so far are in the buffer, and a CR stops it (its prompt is the late reply).
+    @MainActor
+    private func monitorFrames() async -> String {
+        monitoring = true  // the frames stay out of the debugger log
+        do {
+            return try await send("ATMA", timeout: 10)
+        } catch {
+            let heard = buffer
+            stopMonitor()
+            return heard
+        }
+    }
+
+    // Passive: the frames the adapter hears for up to 10 s, counted per ID. Silent (CSM1): the adapter does not acknowledge them. Nothing is sent to the car.
+    @MainActor
+    private func canWatch() async {
+        guard isCAN else {
+            report = ["CAN watch is for CAN cars. This car's protocol is not CAN."]
+            return
+        }
+        report = ["CAN watch running…"]
+        _ = await ask("ATH1")  // frame IDs show only with headers on
+        let silent = await ask("ATCSM1")  // silent: the adapter does not acknowledge the frames it hears
+        guard !silent.contains("?") else {
+            await initAdapter()
+            report = ["This adapter does not support silent monitoring (ATCSM1 gave ?), so the CAN watch was not run."]
+            return
+        }
+        let frames = await monitorFrames()
+        await initAdapter()  // headers off and the car's protocol back; its first command waits for a late monitor prompt
+        guard attached else { report = ["CAN watch stopped: link dropped"]; return }
+        let counts = Parser.frameCounts(frames)
+        let total = counts.reduce(0) { $0 + $1.count }
+        let early = frames.contains("BUFFER FULL") ? " (the adapter's buffer filled first)" : ""
+        report = ["CAN watch: \(total) frames in up to 10 s\(early), \(counts.count) IDs"] + counts.prefix(30).map { "\($0.id): \($0.count) frames" }
+        addEvent("CAN watch: \(total) frames, \(counts.count) IDs\n")
+    }
+
+    // Passive: J1939 frames for up to 10 s (protocol A, the truck and bus protocol), then any DM1 active codes they carry. Nothing is sent to the car.
+    @MainActor
+    private func j1939Listen() async {
+        report = ["J1939 listen running…"]
+        _ = await ask("ATH1")
+        // ATJHF0: the ID as four bytes, which Parser.j1939Frames reads. ATTP A: protocol A for this session only; initAdapter's ATZ puts the car's own protocol back.
+        let jhf = await ask("ATJHF0")
+        let tried = await ask("ATTP A")
+        let silent = await ask("ATCSM1")  // silent: the adapter does not acknowledge the frames it hears
+        guard !jhf.contains("?"), !tried.contains("?"), !silent.contains("?") else {
+            await initAdapter()
+            report = ["This adapter does not support the J1939 listen settings (ATJHF0, ATTP A or ATCSM1 gave ?), so nothing was listened for."]
+            return
+        }
+        let frames = await monitorFrames()
+        await initAdapter()  // back to the car's own protocol; its first command waits for a late monitor prompt
+        guard attached else { report = ["J1939 listen stopped: link dropped"]; return }
+        let found = Parser.j1939Frames(frames)
+        let early = frames.contains("BUFFER FULL") ? " (the adapter's buffer filled first)" : ""
+        guard !found.isEmpty else {
+            report = ["No J1939 frames in up to 10 s\(early). Trucks and buses use J1939; a car that does not use it stays silent."]
+            return
+        }
+        var lines = ["J1939: \(found.count) frames in up to 10 s\(early)"]
+        for (pgn, list) in Dictionary(grouping: found, by: { $0.pgn }).sorted(by: { $0.key < $1.key }) {
+            let sources = Set(list.map { $0.source }).sorted().map { String(format: "%02X", $0) }.joined(separator: " ")
+            lines.append("PGN \(pgn) (\(String(format: "%04X", pgn))) from \(sources): \(list.count) frames")
+        }
+        // DM1 repeats every second, so the same code is listed once. An empty DM1 is a valid answer: say so.
+        let dm1 = found.filter { $0.pgn == 65226 }
+        if !dm1.isEmpty {
+            let codes = Set(dm1.flatMap { f in Parser.dm1Codes(f.data).map { "DM1 from \(String(format: "%02X", f.source)): \($0)" } }).sorted()
+            lines += codes.isEmpty ? ["DM1: no active codes"] : codes
+        }
+        report = lines
+        addEvent("J1939: \(found.count) frames, \(Set(found.map { $0.pgn }).count) PGNs\n")
+    }
+
+    // Any character stops the adapter's monitor (ATMA, ATMR, ATMT). Its prompt comes back as the late reply the next send waits for.
+    private func stopMonitor() {
+        guard let p = connectedPeripheral, let w = writeChar else { return }
+        p.writeValue(Data("\r".utf8), for: w, type: w.properties.contains(.write) ? .withResponse : .withoutResponse)
+    }
+
+    // Stored and pending codes. A code not seen on this connection is captured: the freeze frame the car stored with it,
+    // and the live values when the app noticed, up to a minute after it set. Read only.
+    @MainActor
+    private func codeCheck() async {
+        codeChecks += 1
+        var found: [String] = []
+        for (mode, reply) in [("03", "43"), ("07", "47")] {
+            let raw = await ask(mode, timeout: 6)
+            found += Parser.dtcs(raw, isCAN: isCAN, reply: reply)
+        }
+        let new = found.filter { !seenCodes.contains($0) }
+        guard !new.isEmpty, attached else { return }
+        seenCodes.formUnion(new)
+        await freezeFrameRead()
+        guard attached else { return }
+        // The freeze frame belongs to the one code that set it. For any other new code it is not that code's frame.
+        var frame = freezeFrame.joined(separator: "; ")
+        if let first = freezeFrame.first, first.hasPrefix("Code that set it: ") {
+            let setBy = String(first.dropFirst("Code that set it: ".count))
+            if !new.contains(setBy) { frame = "No freeze frame for \(new.joined(separator: ", ")) (the stored one is for \(setBy))" }
+        }
+        let shown = Parser.dashboard.union(Parser.csvPIDs)
+        let live = Parser.sensors.filter { shown.contains($0.pid) }.compactMap { s in
+            values[s.pid].map { "\(s.name) \(Parser.format($0, digits: s.digits)) \(s.unit)" }
+        }
+        let when = codeChecks == 1 ? "Already stored at the first check after connecting" : "New code"
+        let line = "\(OBDLink.clock.string(from: Date())) \(when): \(new.joined(separator: ", ")). Freeze frame: \(frame). Live when noticed: \(live.joined(separator: "; "))"
+        captures = Array((captures + [line]).suffix(20))
+        addEvent("Code captured: \(new.joined(separator: ", "))\n")
     }
 
     @MainActor
