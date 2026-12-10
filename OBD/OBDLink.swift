@@ -50,6 +50,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var connectedPeripheral: CBPeripheral?
     // On while an adapter is saved, until the user taps Disconnect. Keeps the link to the saved adapter across drops and relaunches.
     private var autoReconnect = UserDefaults.standard.string(forKey: "lastAdapter") != nil
+    @Published private(set) var savedAdapter: String? = UserDefaults.standard.string(forKey: "lastAdapterName")  // named on the Reconnect and Forget buttons
+    @Published private(set) var dropCount = 0  // unexpected drops this session: not the user's Disconnect, not Bluetooth switched off
     private var fullCheckReport: [String] = []  // kept for the HTML report; `report` is overwritten by the next Debugger action
     private var writeChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
@@ -166,6 +168,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     func connect(_ p: CBPeripheral) {
         UserDefaults.standard.set(p.identifier.uuidString, forKey: "lastAdapter")  // the adapter to return to after a drop or a relaunch
+        savedAdapter = p.name ?? "adapter"
+        UserDefaults.standard.set(savedAdapter, forKey: "lastAdapterName")
         autoReconnect = true
         open(p, status: "Connecting…")
     }
@@ -177,11 +181,31 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     // Connects to the saved adapter after a drop, when Bluetooth comes back, or at launch. A pending connect waits until the adapter is in range.
-    private func reconnectLast() {
+    @discardableResult
+    private func reconnectLast() -> Bool {
         guard autoReconnect, !attached, central.state == .poweredOn,
               let id = UserDefaults.standard.string(forKey: "lastAdapter").flatMap({ UUID(uuidString: $0) }),
-              let p = central.retrievePeripherals(withIdentifiers: [id]).first else { return }
+              let p = central.retrievePeripherals(withIdentifiers: [id]).first else { return false }
         open(p, status: "Reconnecting to \(p.name ?? "the adapter")…")
+        return true
+    }
+
+    // The Reconnect button: the same as a drop's retry, but it can be pressed at any time.
+    func reconnectSaved() {
+        guard central.state == .poweredOn else {
+            status = "Turn on Bluetooth and allow it for this app in Settings"
+            return
+        }
+        autoReconnect = true
+        if !reconnectLast() { status = "Could not find the saved adapter. Scan for it." }
+    }
+
+    // Forgets the saved adapter and the protocol that worked with it: no automatic reconnect until another adapter is connected.
+    func forgetAdapter() {
+        autoReconnect = false
+        for key in ["lastAdapter", "lastAdapterName", "lastProtocol"] { UserDefaults.standard.removeObject(forKey: key) }
+        savedAdapter = nil
+        addEvent("Saved adapter forgotten\n")
     }
 
     private func open(_ p: CBPeripheral, status text: String) {
@@ -320,7 +344,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        let unexpected = autoReconnect  // the user's own Disconnect has already turned this off
         reset(error.map { "Disconnected: \($0.localizedDescription)" } ?? "Disconnected")
+        if unexpected {
+            dropCount += 1
+            if alertsOn { alert("link", "Lost the link to the adapter. The app keeps trying to reconnect.") }
+        }
         reconnectLast()  // does nothing when the user asked for the disconnect
     }
 
@@ -501,13 +530,25 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         do {
             let info = await ask("ATI", timeout: 3)  // logged so the adapter's version is in every events log
             addEvent("Adapter: \(Parser.text(info))\n")
-            for cmd in ["ATZ", "ATE0", "ATL0", "ATH0", "ATSP0"] {
+            for cmd in ["ATZ", "ATE0", "ATL0", "ATH0"] {
                 _ = try await send(cmd, timeout: 5)
             }
-            // First query makes the adapter search for the car's protocol; it can take ~10 s.
-            let reply = try await send("0100", timeout: 15)
+            // The protocol that last answered is tried first, which skips the car's search. If it does not answer, search as before.
+            var reply = ""
+            if let saved = UserDefaults.standard.string(forKey: "lastProtocol") {
+                _ = await ask("ATSP" + saved, timeout: 5)
+                reply = await ask("0100", timeout: 8)
+            }
+            if Parser.pidBytes(reply, pid: "00") == nil {
+                _ = try await send("ATSP0", timeout: 5)
+                // First query makes the adapter search for the car's protocol; it can take ~10 s.
+                reply = try await send("0100", timeout: 15)
+            }
             let dpn = try await send("ATDPN", timeout: 3)
             setProtocol(dpn)
+            if Parser.pidBytes(reply, pid: "00") != nil, let n = Parser.protocolNumber(dpn) {
+                UserDefaults.standard.set(String(n, radix: 16, uppercase: true), forKey: "lastProtocol")
+            }
             connected = true
             lastCodeCheck = Date()  // the first code check comes a minute later, once the readings are in
             if Parser.pidBytes(reply, pid: "00") != nil {

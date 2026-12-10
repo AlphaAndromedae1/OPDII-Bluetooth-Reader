@@ -24,9 +24,18 @@ struct ContentView: View {
                         Button("Disconnect", role: .destructive) { obd.disconnect() }
                     } else {
                         Button(obd.scanning ? "Stop scan" : "Scan for adapters") { obd.toggleScan() }
+                        if let name = obd.savedAdapter {
+                            Button("Reconnect to \(name)") { obd.reconnectSaved() }
+                            Button("Forget \(name)", role: .destructive) { obd.forgetAdapter() }
+                        }
                         ForEach(obd.devices) { d in
                             Button(d.name) { obd.connect(d.peripheral) }
                         }
+                    }
+                    if obd.dropCount > 0 {
+                        Text("Link dropped \(obd.dropCount) time\(obd.dropCount == 1 ? "" : "s") this session")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
