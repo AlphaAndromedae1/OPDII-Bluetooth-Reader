@@ -88,7 +88,7 @@ struct DebugView: View {
                     .onSubmit { if canSend { obd.sendRaw(trimmed) } }
                 Button("Send") { obd.sendRaw(trimmed) }
                     .disabled(!canSend)
-                Text("ATZ, ATH1, ATS0, ATE1 and ATD change the reply format. Live data may stop until you reconnect.")
+                Text("ATZ, ATH1, ATS0, ATE1 and ATD change the reply format. Live data may stop until you reconnect. Services that write, reset, unlock or erase a module are not sent.")
                     .font(.footnote)
             }
 

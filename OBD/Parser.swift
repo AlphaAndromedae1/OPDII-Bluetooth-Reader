@@ -558,6 +558,21 @@ enum Parser {
         "P2A00": "A/F sensor 1 range or performance",
     ]
 
+    // UDS and KWP services that reset, clear, unlock, write, control, download or erase in a module, plus Honda's 0x61 erase.
+    static let writeServices: Set<String> = ["11", "14", "27", "28", "2E", "2F", "30", "31", "34", "35", "36", "37", "38", "3B", "3D", "61", "85"]
+
+    // The write service a raw command would send, or nil. AT commands are not checked. A leading 3-digit CAN header is skipped.
+    // shortcut: a compact message with its header inside (7E02E...) is not checked, upgrade if the raw box ever takes headers in that form.
+    static func blockedService(_ cmd: String) -> String? {
+        for part in cmd.uppercased().split(separator: ";") {
+            var tokens = part.split(separator: " ").map(String.init)
+            if tokens.first?.hasPrefix("AT") == true { continue }
+            if tokens.count > 1, tokens[0].count == 3 { tokens.removeFirst() }
+            if let sid = tokens.first.map({ String($0.prefix(2)) }), writeServices.contains(sid) { return sid }
+        }
+        return nil
+    }
+
     // Splits a raw reply into lines of tokens; drops the '>' prompt, CR, LF and NUL.
     static func lines(_ raw: String) -> [[String]] {
         raw.replacingOccurrences(of: ">", with: "")

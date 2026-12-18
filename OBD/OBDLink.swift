@@ -1107,6 +1107,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     @MainActor
     private func rawCommand(_ cmd: String) async {
+        if let sid = Parser.blockedService(cmd) {
+            // Not sent. The raw box is for reads and adapter commands only.
+            addEvent("Raw command not sent: service \(sid) writes, resets, unlocks or erases in a module")
+            report = ["> \(cmd)  not sent: service \(sid) can change a module. The raw box sends reads and adapter commands only."]
+            return
+        }
         let reply = await ask(cmd, timeout: 8)
         report = ["> \(cmd)  \(Parser.text(reply))"]
         if let h = Parser.hint(reply) { report.append(h) }
