@@ -35,3 +35,10 @@ jobs:
         with:
           name: OBDScanner-ipa
           path: OBDScanner.ipa
+
+      # Debug symbols for this exact build, to turn a crash report's addresses into function names.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OBDScanner-dSYM
+          path: build/Build/Products/Release-iphoneos/OBDScanner.app.dSYM
+          if-no-files-found: warn

@@ -5,7 +5,10 @@ extension OBDLink: MXMetricManagerSubscriber {
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         let lines = payloads.flatMap { payload in
             (payload.crashDiagnostics ?? []).map { crash -> String in
-                let stack = String(decoding: crash.callStackTree.jsonRepresentation(), as: UTF8.self)
+                // MetricKit's JSON is indented over hundreds of lines; written compact, the events log stays readable and the export keeps every frame.
+                let json = crash.callStackTree.jsonRepresentation()
+                let compact = (try? JSONSerialization.jsonObject(with: json)).flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? json
+                let stack = String(decoding: compact, as: UTF8.self)
                 return "Crash report (\(payload.timeStampEnd)): app \(crash.applicationVersion), iOS \(crash.metaData.osVersion), signal \(crash.signal?.stringValue ?? "none"), exception \(crash.exceptionType?.stringValue ?? "none"), reason \(crash.terminationReason ?? "none")\nCall stack: \(stack)\n"
             }
         }

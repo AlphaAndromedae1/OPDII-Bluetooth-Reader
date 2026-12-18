@@ -1072,7 +1072,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let silent = await ask("ATCSM1")  // silent: the adapter does not acknowledge the frames it hears
         guard !silent.contains("?") else {
             await initAdapter()
-            report = ["This adapter does not support silent monitoring (ATCSM1 gave ?), so the CAN watch was not run."]
+            report = ["This adapter does not support silent monitoring (ATCSM1 gave ?), so the CAN watch was not run. " + OBDLink.silentNote]
+            addEvent("CAN watch not run: ATCSM1 gave ?\n")
             return
         }
         let frames = await monitorFrames()
@@ -1093,8 +1094,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let tried = await ask("ATTP6")  // initAdapter's ATZ puts the car's own protocol back
         let silent = await ask("ATCSM1")  // silent: the adapter does not acknowledge the frames it hears
         guard !tried.contains("?"), !silent.contains("?") else {
+            let failed = OBDLink.refused([("ATTP 6", tried), ("ATCSM1", silent)])
             await initAdapter()
-            report = ["This adapter does not support the CAN probe (ATTP 6 or ATCSM1 gave ?), so nothing was listened for."]
+            report = ["This adapter does not support the CAN probe (\(failed) gave ?), so nothing was listened for. " + OBDLink.silentNote]
+            addEvent("CAN probe not run: \(failed) gave ?\n")
             return
         }
         let frames = await monitorFrames()
@@ -1121,8 +1124,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let tried = await ask("ATTP A")
         let silent = await ask("ATCSM1")  // silent: the adapter does not acknowledge the frames it hears
         guard !jhf.contains("?"), !tried.contains("?"), !silent.contains("?") else {
+            let failed = OBDLink.refused([("ATJHF0", jhf), ("ATTP A", tried), ("ATCSM1", silent)])
             await initAdapter()
-            report = ["This adapter does not support the J1939 listen settings (ATJHF0, ATTP A or ATCSM1 gave ?), so nothing was listened for."]
+            report = ["This adapter does not support the J1939 listen settings (\(failed) gave ?), so nothing was listened for."]
+            addEvent("J1939 listen not run: \(failed) gave ?\n")
             return
         }
         let frames = await monitorFrames()
@@ -1148,6 +1153,14 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         report = lines
         addEvent("J1939: \(found.count) frames, \(Set(found.map { $0.pgn }).count) PGNs\n")
     }
+
+    // The commands an adapter answered with "?", for saying exactly which setting it lacks.
+    private static func refused(_ replies: [(cmd: String, reply: String)]) -> String {
+        replies.filter { $0.reply.contains("?") }.map { $0.cmd }.joined(separator: " and ")
+    }
+
+    // Why the bus listens need silent mode, and which adapters have it (ELM327 datasheet: CSM came in v1.4b).
+    private static let silentNote = "Silent monitoring keeps the adapter from disturbing the bus if its speed is wrong, so the listen is not run without it. Genuine ELM327 v1.4b and later have it; many clones that report v1.5 do not. An OBDLink or other STN-based adapter does."
 
     // Any character stops the adapter's monitor (ATMA, ATMR, ATMT). Its prompt comes back as the late reply the next send waits for.
     private func stopMonitor() {
