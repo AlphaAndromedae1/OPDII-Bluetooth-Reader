@@ -58,6 +58,13 @@ expect(Parser.blockedService("ATSH 7E0;2E F1 90"), "2E", "write after an AT comm
 expect(Parser.blockedService("19 02 FF"), nil, "stored-code read is sent")
 expect(Parser.blockedService("3E 00"), nil, "tester present is sent")
 expect(Parser.blockedService("ATRV"), nil, "AT command is sent")
+expect(Parser.blockedService("04"), "04", "raw clear codes refused: the button asks first")
+expect(Parser.blockedService("0A"), nil, "permanent-code read is sent")
+// Permanent codes (mode 0A, answered 4A) decode like stored ones; names follow the RSX setting.
+expect(Parser.dtcs("4A 01 01 71\r>", isCAN: true, reply: "4A"), ["P0171"], "permanent code from a CAN 4A reply")
+expect(Parser.named("P0171", rsx: true), "P0171 System too lean (bank 1)", "code with its RSX name")
+expect(Parser.named("P0171", rsx: false), "P0171", "no name with the RSX setting off")
+expect(Parser.named("P9999", rsx: true), "P9999", "unknown code left bare")
 // RSX code names: a known code has a name, an unknown one has none, and every key is a five-character code.
 expect(Parser.rsxCodes["P0171"], "System too lean (bank 1)", "RSX name for a known code")
 expect(Parser.rsxCodes["P9999"], nil, "no RSX name for an unknown code")

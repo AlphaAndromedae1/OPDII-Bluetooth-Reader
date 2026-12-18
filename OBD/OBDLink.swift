@@ -2,6 +2,7 @@ import Combine
 import CoreBluetooth
 import Foundation
 import MetricKit
+import Network
 import UIKit
 import UserNotifications
 
@@ -40,6 +41,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published var report: [String] = []  // result of the last debugger action
     @Published var log = ""  // the Debugger's copy of logText; kept up to date only while the Debugger is open, so the main screen isn't redrawn per reply
     private var logText = ""  // the command log, kept whether or not the Debugger is open
+    private var logLines = 0  // newlines in logText, so it is trimmed only once it passes twice its cap
     var debuggerOpen = false { didSet { if debuggerOpen { log = logText } } }  // set by DebugView
     @Published var readiness: Readiness?  // last emissions readiness read; nil until it is read
     @Published var readinessNote = ""  // why the readiness isn't shown, when it isn't
@@ -48,6 +50,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
+    private var wifi: NWConnection?  // a Wi-Fi adapter's TCP link; when set, it carries the session instead of BLE
+    // The Wi-Fi adapter's address. Most use 192.168.0.10:35000 on their own network.
+    @Published var wifiAddress = UserDefaults.standard.string(forKey: "wifiAddress") ?? "192.168.0.10:35000" {
+        didSet { UserDefaults.standard.set(wifiAddress, forKey: "wifiAddress") }
+    }
     // On while an adapter is saved, until the user taps Disconnect. Keeps the link to the saved adapter across drops and relaunches.
     private var autoReconnect = UserDefaults.standard.string(forKey: "lastAdapter") != nil
     @Published private(set) var savedAdapter: String? = UserDefaults.standard.string(forKey: "lastAdapterName")  // named on the Reconnect and Forget buttons
@@ -176,6 +183,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     // The user's own Disconnect: no retries until they connect again.
     func disconnect() {
+        if wifi != nil { reset("Disconnected"); return }
         autoReconnect = false
         if let p = connectedPeripheral { central.cancelPeripheralConnection(p) }
     }
@@ -206,6 +214,64 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         for key in ["lastAdapter", "lastAdapterName", "lastProtocol"] { UserDefaults.standard.removeObject(forKey: key) }
         savedAdapter = nil
         addEvent("Saved adapter forgotten\n")
+    }
+
+    // Wi-Fi adapters: a TCP link to the address above, on the adapter's own network (joined in Settings first).
+    // The same ELM327 session runs over it as over BLE. No automatic reconnect: Wi-Fi drops are rare and the network must be joined by hand.
+    func connectWiFi() {
+        let parts = wifiAddress.trimmingCharacters(in: .whitespaces).split(separator: ":")
+        guard parts.count == 2, !parts[0].isEmpty, let port = NWEndpoint.Port(String(parts[1])) else {
+            status = "Enter the adapter's address as host:port, such as 192.168.0.10:35000"
+            return
+        }
+        if scanning { central.stopScan(); scanning = false }
+        let c = NWConnection(host: NWEndpoint.Host(String(parts[0])), port: port, using: .tcp)
+        wifi = c
+        attached = true
+        status = "Connecting over Wi-Fi…"
+        c.stateUpdateHandler = { [weak self] state in
+            guard let self, self.wifi === c else { return }  // a closed link's late updates are ignored
+            switch state {
+            case .ready:
+                self.addLog("Wi-Fi link to \(self.wifiAddress)\n")
+                self.receiveWiFi(c)
+                self.queue("adapter setup") { await self.initAdapter() }
+                self.startLoop()
+            case .waiting(let error):
+                self.status = "Waiting for the adapter (\(error.localizedDescription)). Join its Wi-Fi network in Settings."
+            case .failed(let error):
+                self.reset("Wi-Fi link failed: \(error.localizedDescription)")
+            default:
+                break
+            }
+        }
+        c.start(queue: .main)
+    }
+
+    private func receiveWiFi(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
+            guard let self, self.wifi === c else { return }
+            if let data, !data.isEmpty { self.received(data) }
+            if isComplete || error != nil {
+                self.reset(error.map { "Wi-Fi link closed: \($0.localizedDescription)" } ?? "Wi-Fi link closed by the adapter")
+            } else {
+                self.receiveWiFi(c)
+            }
+        }
+    }
+
+    // One write to the adapter, over Wi-Fi or BLE. False when no link is open.
+    private func write(_ text: String) -> Bool {
+        let data = Data(text.utf8)
+        if let c = wifi {
+            c.send(content: data, completion: .contentProcessed { [weak self] error in
+                if let error { self?.finish(.failure(error)) }
+            })
+            return true
+        }
+        guard let p = connectedPeripheral, let w = writeChar else { return false }
+        p.writeValue(data, for: w, type: w.properties.contains(.write) ? .withResponse : .withoutResponse)
+        return true
     }
 
     private func open(_ p: CBPeripheral, status text: String) {
@@ -250,7 +316,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     // The debugger log is capped in memory; the session file on disk has its own cap.
     func addLog(_ text: String) {
-        logText = Parser.trimmed(logText + text, keep: 300)
+        logText += text
+        logLines += text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+        if logLines > 600 {
+            logText = Parser.trimmed(logText, keep: 300)
+            logLines = 300
+        }
         if debuggerOpen { log = logText }
         storage.logSession(text)
     }
@@ -315,6 +386,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // MARK: Central
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        guard wifi == nil else { return }  // a Wi-Fi link doesn't depend on Bluetooth
         guard c.state == .poweredOn else {
             // iOS may not call didDisconnect when Bluetooth is switched off, so reset here as well.
             scanning = false
@@ -389,6 +461,8 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         jobs = []
         busy = false
         connectedPeripheral = nil
+        wifi?.cancel()
+        wifi = nil
         writeChar = nil
         notifyChar = nil
         chars = []
@@ -438,7 +512,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             status = "Could not open the adapter channel: \(error.localizedDescription)"
             return
         }
-        guard c === notifyChar, c.isNotifying else { return }
+        guard c === notifyChar, c.isNotifying, !connected, !jobs.contains(where: { $0.name == "adapter setup" }) else { return }
         queue("adapter setup") { await self.initAdapter() }
         startLoop()
     }
@@ -451,6 +525,11 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         guard let data = c.value else { return }
+        received(data)
+    }
+
+    // Adapter output from either link, gathered until the '>' prompt ends a reply.
+    private func received(_ data: Data) {
         // Not String(data:encoding:.ascii): one stray byte from a clone would drop the chunk holding '>'.
         let text = String(decoding: data, as: UTF8.self)
         if !monitoring { addLog(text) }
@@ -478,7 +557,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             matcher.reset()
         }
         guard completion == nil else { throw OBDError.busy }
-        guard let p = connectedPeripheral, let w = writeChar else { throw OBDError.notConnected }
+        guard wifi != nil || (connectedPeripheral != nil && writeChar != nil) else { throw OBDError.notConnected }
         return try await withCheckedThrowingContinuation { cont in
             completion = { result in
                 switch result {
@@ -491,8 +570,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             let item = DispatchWorkItem { [weak self] in self?.timedOut() }
             timeoutItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: item)
-            let type: CBCharacteristicWriteType = w.properties.contains(.write) ? .withResponse : .withoutResponse
-            p.writeValue(Data((cmd + "\r").utf8), for: w, type: type)
+            _ = write(cmd + "\r")
         }
     }
 
@@ -820,7 +898,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // Reads the 0100/0120/0140 bitmaps. Each block is only asked for when the previous bitmap says it exists.
     @MainActor
     private func loadSupported() async {
-        supported = []
+        var found: Set<String> = []
         var base = 0x00
         while base < 0x60 {
             let pid = String(format: "%02X", base)
@@ -831,11 +909,12 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 supported = []  // a partial list would mark later PIDs "not supported"; empty means unknown, so poll everything
                 return
             }
-            supported.formUnion(Parser.supported(bytes, base: base))
+            found.formUnion(Parser.supported(bytes, base: base))
             let next = String(format: "%02X", base + 0x20)
-            if !supported.contains(next) { break }
+            if !found.contains(next) { break }
             base += 0x20
         }
+        supported = found
     }
 
     // Adapter identity, voltage, protocol, supported PIDs, VIN, DTC modes, then every sensor.
@@ -857,12 +936,14 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         report.append("Supported PIDs: " + (supported.isEmpty ? "unknown (bitmap not read)" : supported.sorted().joined(separator: " ")))
         let vin = await ask("0902", timeout: 8)
         report.append("VIN: " + (Parser.vin(vin) ?? Parser.text(vin)))
-        for (name, mode) in [("Stored DTCs", "03"), ("Pending DTCs", "07"), ("Permanent DTCs", "0A")] {
+        for (name, mode, reply) in [("Stored DTCs", "03", "43"), ("Pending DTCs", "07", "47"), ("Permanent DTCs", "0A", "4A")] {
             let raw = await ask(mode)
-            report.append("\(name): " + Parser.text(raw))
+            let codes = Parser.dtcs(raw, isCAN: isCAN, reply: reply).map { Parser.named($0, rsx: !genericLimits) }
+            report.append("\(name): " + (codes.isEmpty ? (Parser.hint(raw) ?? "none") : codes.joined(separator: ", ")) + " (raw: \(Parser.text(raw)))")
         }
-        for s in Parser.sensors {
+        for (i, s) in Parser.sensors.enumerated() {
             guard attached else { break }  // a dropped link fails every ask at once; don't report the rest as results
+            report[0] = "Full check running… sensor \(i + 1) of \(Parser.sensors.count)"
             if !supported.isEmpty && !supported.contains(s.pid) {
                 report.append("\(s.name): not supported by car")
                 continue
@@ -1070,8 +1151,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     // Any character stops the adapter's monitor (ATMA, ATMR, ATMT). Its prompt comes back as the late reply the next send waits for.
     private func stopMonitor() {
-        guard let p = connectedPeripheral, let w = writeChar else { return }
-        p.writeValue(Data("\r".utf8), for: w, type: w.properties.contains(.write) ? .withResponse : .withoutResponse)
+        _ = write("\r")
     }
 
     // Stored and pending codes. A code not seen on this connection is captured: the freeze frame the car stored with it,
@@ -1092,15 +1172,23 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         // The freeze frame belongs to the one code that set it. For any other new code it is not that code's frame.
         var frame = freezeFrame.joined(separator: "; ")
         if let first = freezeFrame.first, first.hasPrefix("Code that set it: ") {
-            let setBy = String(first.dropFirst("Code that set it: ".count))
+            let setBy = String(first.dropFirst("Code that set it: ".count).prefix(5))
             if !new.contains(setBy) { frame = "No freeze frame for \(new.joined(separator: ", ")) (the stored one is for \(setBy))" }
         }
-        let shown = Parser.dashboard.union(Parser.csvPIDs)
+        // Lambda, MAP and fuel trims are polled only with Live data open or a recording on, so read any that are missing once here.
+        let shown = Parser.dashboard.union(Parser.csvPIDs).union(["06", "07"])
+        var now = values
+        for s in Parser.sensors where shown.contains(s.pid) && now[s.pid] == nil && (supported.isEmpty || supported.contains(s.pid)) {
+            guard attached else { return }
+            let raw = await ask("01" + s.pid, timeout: 2)
+            now[s.pid] = Parser.pidBytes(raw, pid: s.pid).flatMap(s.decode)
+        }
         let live = Parser.sensors.filter { shown.contains($0.pid) }.compactMap { s in
-            values[s.pid].map { "\(s.name) \(Parser.format($0, digits: s.digits)) \(s.unit)" }
+            now[s.pid].map { "\(s.name) \(Parser.format($0, digits: s.digits)) \(s.unit)" }
         }
         let when = codeChecks == 1 ? "Already stored at the first check after connecting" : "New code"
-        let line = "\(OBDLink.clock.string(from: Date())) \(when): \(new.joined(separator: ", ")). Freeze frame: \(frame). Live when noticed: \(live.joined(separator: "; "))"
+        let names = new.map { Parser.named($0, rsx: !genericLimits) }.joined(separator: ", ")
+        let line = "\(OBDLink.clock.string(from: Date())) \(when): \(names). Freeze frame: \(frame). Live when noticed: \(live.joined(separator: "; "))"
         captures = Array((captures + [line]).suffix(20))
         addEvent("Code captured: \(new.joined(separator: ", "))\n")
     }
@@ -1109,8 +1197,10 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private func rawCommand(_ cmd: String) async {
         if let sid = Parser.blockedService(cmd) {
             // Not sent. The raw box is for reads and adapter commands only.
-            addEvent("Raw command not sent: service \(sid) writes, resets, unlocks or erases in a module")
-            report = ["> \(cmd)  not sent: service \(sid) can change a module. The raw box sends reads and adapter commands only."]
+            addEvent("Raw command not sent: service \(sid) writes, resets, unlocks or erases in a module\n")
+            report = [sid == "04"
+                ? "> \(cmd)  not sent: 04 clears the codes. Use Clear codes on the main screen, which asks first."
+                : "> \(cmd)  not sent: service \(sid) can change a module. The raw box sends reads and adapter commands only."]
             return
         }
         let reply = await ask(cmd, timeout: 8)
@@ -1138,7 +1228,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             addEvent("Freeze frame: \(freezeFrame[0])\n")
             return
         }
-        var lines = ["Code that set it: \(code)"]
+        var lines = ["Code that set it: \(Parser.named(code, rsx: !genericLimits))"]
         let wanted = Parser.dashboard.union(Parser.csvPIDs)
         for s in Parser.sensors where wanted.contains(s.pid) && (supported.isEmpty || supported.contains(s.pid)) {
             guard attached else { return }
@@ -1244,7 +1334,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short)
         let sections: [(heading: String, lines: [String])] = [
             ("Full check", fullCheckReport.isEmpty ? ["Not run yet"] : fullCheckReport),
-            ("Trouble codes", dtcs.isEmpty ? [dtcStatus.isEmpty ? "Not read" : dtcStatus] : dtcs),
+            ("Trouble codes", dtcs.isEmpty ? [dtcStatus.isEmpty ? "Not read" : dtcStatus] : dtcs.map { Parser.named($0, rsx: !genericLimits) }),
             ("Supported PIDs", [supported.isEmpty ? "Not read" : supported.sorted().joined(separator: " ")]),
             ("Readiness", [readiness?.summary ?? (readinessNote.isEmpty ? "Not read" : readinessNote)]),
             ("Freeze frame", freezeFrame.isEmpty ? ["Not read"] : freezeFrame),

@@ -8,7 +8,7 @@ iOS only lets apps talk to **Bluetooth Low Energy (BLE)** or **Wi-Fi** OBD adapt
 
 - **BLE adapters** work with this app. Look for "BLE", "Bluetooth 4.0" or "Bluetooth 5.0" on the box or listing.
 - **Classic Bluetooth adapters** (the ones you pair in Settings > Bluetooth with PIN 1234 or 0000) use SPP. iOS hides SPP from apps unless the device is MFi-certified, so this app will never see them.
-- **Wi-Fi adapters** (the ones that create a network at 192.168.0.10) are not supported yet.
+- **Wi-Fi adapters** (the ones that create a network at 192.168.0.10) work too: join the adapter's network in Settings, then tap **Connect over Wi-Fi**. The address defaults to 192.168.0.10:35000. Wi-Fi has no automatic reconnect, and polling stops when the screen locks.
 
 If the scan list stays empty with your adapter powered on, it is probably a classic Bluetooth adapter.
 
@@ -50,10 +50,10 @@ The Acura RSX protocol behaviour is not verified yet. The Debugger is there to c
 
 Compared with Car Scanner ELM OBD2 and OBD Fusion:
 
-- **Adapters:** no Wi-Fi adapter support; BLE ELM327 only. OBD Fusion also works with specific named adapters we don't handle.
+- **Adapters:** BLE and Wi-Fi ELM327 adapters. OBD Fusion also works with specific named adapters we don't handle.
 - **Live data:** a dashboard of 7 sensors, and All live data lists every sensor the car reports. Out-of-range values are marked in words as well as colour.
 - **Dashboards and history:** no custom dashboards. Each drive can be recorded to one CSV file (capped at 8 MB), graphed, and shared.
-- **Diagnostics:** codes show as numbers, with short names only for RSX codes (RSX setting on). Freeze frame and readiness are read. Permanent codes (mode 0A) appear raw in the Debugger, not decoded. Module codes are read at an address you type, on CAN cars only; ABS and other module-specific codes are not decoded.
+- **Diagnostics:** codes show as numbers, with short names only for RSX codes (RSX setting on). Freeze frame and readiness are read. The full check decodes permanent codes (mode 0A). Module codes are read at an address you type, on CAN cars only; ABS and other module-specific codes are not decoded.
 - **Derived values:** fuel economy, trip and fill-up figures, and timed runs. Fuel flow is estimated when the car reports no fuel rate.
 - **Distribution:** sideload only. Free Apple IDs need re-signing about every 7 days, and there are no store updates.
 - **Verification:** not yet tested on a real adapter or car.

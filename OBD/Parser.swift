@@ -558,8 +558,9 @@ enum Parser {
         "P2A00": "A/F sensor 1 range or performance",
     ]
 
-    // UDS and KWP services that reset, clear, unlock, write, control, download or erase in a module, plus Honda's 0x61 erase.
-    static let writeServices: Set<String> = ["11", "14", "27", "28", "2E", "2F", "30", "31", "34", "35", "36", "37", "38", "3B", "3D", "61", "85"]
+    // OBD mode 04 (clear codes: the Clear codes button asks first), and UDS and KWP services that reset, clear, unlock, write,
+    // control, download or erase in a module, plus Honda's 0x61 erase.
+    static let writeServices: Set<String> = ["04", "11", "14", "27", "28", "2E", "2F", "30", "31", "34", "35", "36", "37", "38", "3B", "3D", "61", "85"]
 
     // The write service a raw command would send, or nil. AT commands are not checked. A leading 3-digit CAN header is skipped.
     // shortcut: a compact message with its header inside (7E02E...) is not checked, upgrade if the raw box ever takes headers in that form.
@@ -571,6 +572,12 @@ enum Parser {
             if let sid = tokens.first.map({ String($0.prefix(2)) }), writeServices.contains(sid) { return sid }
         }
         return nil
+    }
+
+    // A code with its RSX name after it, when the RSX setting is on and the name is known. Codes are always 5 characters, so prefix(5) gets it back.
+    static func named(_ code: String, rsx: Bool) -> String {
+        guard rsx, let name = rsxCodes[code] else { return code }
+        return "\(code) \(name)"
     }
 
     // Splits a raw reply into lines of tokens; drops the '>' prompt, CR, LF and NUL.
@@ -638,7 +645,7 @@ enum Parser {
         return out
     }
 
-    // Decodes a mode 03 (stored, answered 43) or 07 (pending, answered 47) reply; pass the reply byte that matches the request.
+    // Decodes a mode 03 (stored, answered 43), 07 (pending, 47) or 0A (permanent, 4A) reply; pass the reply byte that matches the request.
     // CAN replies have a count byte after it, multi-frame CAN arrives as "0: 43 ..." then "1: ..." lines, and legacy replies pad with 00 00.
     static func dtcs(_ raw: String, isCAN: Bool, reply: String = "43") -> [String] {
         var seen = Set<String>()

@@ -31,6 +31,15 @@ struct ContentView: View {
                         ForEach(obd.devices) { d in
                             Button(d.name) { obd.connect(d.peripheral) }
                         }
+                        TextField("Wi-Fi adapter address", text: $obd.wifiAddress)
+                            .font(.system(.body, design: .monospaced))
+                            .keyboardType(.numbersAndPunctuation)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        Button("Connect over Wi-Fi") { obd.connectWiFi() }
+                        Text("For a Wi-Fi adapter: join its network in Settings first. Most use 192.168.0.10:35000.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                     if obd.dropCount > 0 {
                         Text("Link dropped \(obd.dropCount) time\(obd.dropCount == 1 ? "" : "s") this session")
@@ -70,11 +79,6 @@ struct ContentView: View {
                                 }
                             }
                         }
-                        // Captured when a new code first showed: the car's freeze frame, and the live values when the app noticed.
-                        if let latest = obd.captures.last {
-                            Text(latest).font(.footnote)
-                            NavigationLink("All captures (\(obd.captures.count))") { CapturesView() }
-                        }
                         Button("Check readiness and warning light") { obd.runReadiness() }
                         if let r = obd.readiness {
                             Text(r.summary).font(.footnote)
@@ -87,6 +91,15 @@ struct ContentView: View {
                         }
                     }
                     .disabled(obd.busy)
+                }
+
+                // Captured when a new code first showed: the car's freeze frame, and the live values when the app noticed.
+                // Its own section, so the list opens while an action runs and after a disconnect.
+                if let latest = obd.captures.last {
+                    Section("Captures") {
+                        Text(latest).font(.footnote)
+                        NavigationLink("All captures (\(obd.captures.count))") { CapturesView() }
+                    }
                 }
 
                 // Shown after a disconnect or a relaunch too, so a drive's recording can still be exported.
@@ -105,6 +118,7 @@ struct ContentView: View {
             .confirmationDialog("Clear all codes? This also resets emissions readiness and the freeze frame.",
                                 isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Clear codes", role: .destructive) { obd.request("04") }
+                Button("Cancel", role: .cancel) {}
             }
         }
     }

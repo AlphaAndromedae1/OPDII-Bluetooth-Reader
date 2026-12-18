@@ -25,6 +25,7 @@ targets:
         CFBundleVersion: "1"
         UILaunchScreen: {}
         NSBluetoothAlwaysUsageDescription: Connects to your OBD-II Bluetooth adapter to read sensors and trouble codes.
+        NSLocalNetworkUsageDescription: Connects to your OBD-II Wi-Fi adapter on its own network to read sensors and trouble codes.
         # Lets iOS wake the app when the adapter replies, so polling can continue with the screen locked.
         UIBackgroundModes: [bluetooth-central]
     settings:
