@@ -50,6 +50,10 @@ expect(Parser.dtcs("NO DATA\r>", isCAN: true), [], "no codes")
 expect(Parser.dtcs("47 01 33 00 00\r>", isCAN: false, reply: "47"), ["P0133"], "pending legacy reply 47")
 expect(Parser.dtcs("47 01 01 33\r>", isCAN: true, reply: "47"), ["P0133"], "pending CAN reply 47")
 expect(Parser.dtcs("47 01 33 00 00\r>", isCAN: false), [], "mode 03 parse ignores a 47 line")
+// RSX code names: a known code has a name, an unknown one has none, and every key is a five-character code.
+expect(Parser.rsxCodes["P0171"], "System too lean (bank 1)", "RSX name for a known code")
+expect(Parser.rsxCodes["P9999"], nil, "no RSX name for an unknown code")
+expect(Parser.rsxCodes.keys.allSatisfy { $0.count == 5 && $0.hasPrefix("P") }, true, "RSX code names are five characters")
 
 expect(Parser.isCAN("A6"), true, "auto-detected CAN")
 expect(Parser.isCAN("A5"), false, "auto-detected ISO 9141")

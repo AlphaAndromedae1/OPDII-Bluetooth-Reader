@@ -63,7 +63,12 @@ struct ContentView: View {
                             Text(obd.dtcStatus).foregroundStyle(.secondary)
                         }
                         ForEach(obd.dtcs, id: \.self) { code in
-                            Text(code).font(.system(.body, design: .monospaced))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(code).font(.system(.body, design: .monospaced))
+                                if !obd.genericLimits, let name = Parser.rsxCodes[code] {
+                                    Text(name).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                         // Captured when a new code first showed: the car's freeze frame, and the live values when the app noticed.
                         if let latest = obd.captures.last {
