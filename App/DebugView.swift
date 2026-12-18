@@ -72,9 +72,11 @@ struct DebugView: View {
             Section("Bus listen (read only)") {
                 Button("Watch CAN frames for 10 s") { obd.watchCAN() }
                     .disabled(!obd.attached || obd.busy)
+                Button("Probe CAN on pins 6 and 14 for 10 s") { obd.probeCAN() }
+                    .disabled(!obd.attached || obd.busy)
                 Button("Listen for J1939 for 10 s") { obd.listenJ1939() }
                     .disabled(!obd.attached || obd.busy)
-                Text("Counts the frames the adapter hears, per ID, and sends nothing to the car. J1939 is the truck and bus protocol; a car that does not use it stays silent. The adapter's setup runs again afterwards.")
+                Text("Counts the frames the adapter hears, per ID, and sends nothing to the car. The probe tries CAN on the DLC pins 6 and 14 even when the engine is on another protocol. J1939 is the truck and bus protocol; a car that does not use it stays silent. The adapter's setup runs again afterwards.")
                     .font(.footnote)
             }
 

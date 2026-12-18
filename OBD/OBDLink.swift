@@ -293,6 +293,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func sendRaw(_ cmd: String) { queue("command \(cmd)") { await self.rawCommand(cmd) } }
     func readModule(_ address: String) { queue("module codes \(address)") { await self.moduleRead(address) } }
     func watchCAN() { queue("CAN watch") { await self.canWatch() } }
+    func probeCAN() { queue("CAN probe") { await self.canProbe() } }
     func listenJ1939() { queue("J1939 listen") { await self.j1939Listen() } }
 
     // Actions run in order, one at a time, on the polling loop. A second tap queues behind the first instead of replacing it.
@@ -1001,6 +1002,32 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         let early = frames.contains("BUFFER FULL") ? " (the adapter's buffer filled first)" : ""
         report = ["CAN watch: \(total) frames in up to 10 s\(early), \(counts.count) IDs"] + counts.prefix(30).map { "\($0.id): \($0.count) frames" }
         addEvent("CAN watch: \(total) frames, \(counts.count) IDs\n")
+    }
+
+    // Passive: CAN on the DLC pins 6 and 14, for a car whose engine is on another protocol (the RSX's is K-line). ATTP 6 tries CAN for this session only, and nothing is sent to the car.
+    @MainActor
+    private func canProbe() async {
+        report = ["CAN probe running…"]
+        _ = await ask("ATH1")  // frame IDs show only with headers on
+        let tried = await ask("ATTP6")  // initAdapter's ATZ puts the car's own protocol back
+        let silent = await ask("ATCSM1")  // silent: the adapter does not acknowledge the frames it hears
+        guard !tried.contains("?"), !silent.contains("?") else {
+            await initAdapter()
+            report = ["This adapter does not support the CAN probe (ATTP 6 or ATCSM1 gave ?), so nothing was listened for."]
+            return
+        }
+        let frames = await monitorFrames()
+        await initAdapter()
+        guard attached else { report = ["CAN probe stopped: link dropped"]; return }
+        let counts = Parser.frameCounts(frames)
+        let total = counts.reduce(0) { $0 + $1.count }
+        let early = frames.contains("BUFFER FULL") ? " (the adapter's buffer filled first)" : ""
+        if counts.isEmpty {
+            report = ["No CAN frames in up to 10 s\(early). Either pins 6 and 14 carry no CAN on this car, or the bus is quiet."]
+        } else {
+            report = ["CAN probe: \(total) frames in up to 10 s\(early), \(counts.count) IDs"] + counts.prefix(30).map { "\($0.id): \($0.count) frames" }
+        }
+        addEvent("CAN probe: \(total) frames, \(counts.count) IDs\n")
     }
 
     // Passive: J1939 frames for up to 10 s (protocol A, the truck and bus protocol), then any DM1 active codes they carry. Nothing is sent to the car.
